@@ -7,6 +7,7 @@
 \usepackage{multirow}
 \usepackage{url}
 \usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
 
 \title{Reproducing and Stress-Testing Mip-Splatting with Edge-Aware Loss and Adaptive 3D Filter Updates}
 
@@ -314,7 +315,7 @@ This project reproduced Mip-Splatting on two NeRF Synthetic scenes and implement
 These results satisfy the main goal of the project: they reproduce a recent 3DGS paper, identify two independent limitations, test two falsifiable hypotheses, run ablations, and report the outcomes honestly. Future work should test weaker or delayed edge-aware supervision, design a filter gate based on projected footprint stability, and evaluate the full NeRF Synthetic benchmark with multiple seeds.
 
 \section*{Reproducibility Checklist}
-All code changes are in the \texttt{improvement} branch at \url{https://github.com/ouyangyitong1-cmyk/mip-splatting/tree/improvement}. The repository root contains \texttt{README\_IMPROVEMENT.md}, exact commands, environment notes, logs, raw JSON/CSV metrics, and generated comparison figures. The submitted ZIP contains rendered PNGs, raw metrics, logs, and command/config snapshots. No metrics were edited by hand.
+All code changes are in the \href{https://github.com/ouyangyitong1-cmyk/mip-splatting/tree/improvement}{GitHub improvement branch}. The repository root contains \texttt{README\_IMPROVEMENT.md}, exact commands, environment notes, logs, raw JSON/CSV metrics, and generated comparison figures. The submitted ZIP contains rendered PNGs, raw metrics, logs, and command/config snapshots. No metrics were edited by hand.
 
 \begin{thebibliography}{9}
 \bibitem{nerf}
