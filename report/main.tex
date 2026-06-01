@@ -1,0 +1,333 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{xcolor}
+
+\title{Reproducing and Stress-Testing Mip-Splatting with Edge-Aware Loss and Adaptive 3D Filter Updates}
+
+\author{\IEEEauthorblockN{Yitong Ouyang}
+\IEEEauthorblockA{Student ID: 2335052617\\
+SLAM Technology Final Project}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Mip-Splatting improves 3D Gaussian Splatting by introducing a 3D smoothing filter and a 2D Mip filter, reducing aliasing artifacts under scale changes. This project reproduces the official Mip-Splatting pipeline on two NeRF Synthetic scenes, \textit{lego} and \textit{ficus}, and evaluates two independent method-level modifications. First, I test whether a Sobel-gradient weighted reconstruction loss can compensate for residual errors around high-frequency object boundaries. Second, I test whether late-stage 3D filter recomputation can be skipped when Gaussian positions and scales change only slightly. The baseline reproduction reaches 32.85 dB PSNR on \textit{lego} and 32.99 dB on \textit{ficus} under the official multi-scale evaluation script. The edge-aware loss hypothesis is falsified: it increases Gaussian count and memory while slightly reducing PSNR and LPIPS on both scenes. The adaptive filter hypothesis is mixed: on \textit{ficus}, it reduces filter refreshes from 292 to 210 while preserving quality, but on \textit{lego} it skips only one refresh. The combined variant is dominated by the edge-loss failure. These results show that plausible local losses can be counterproductive in already well-regularized Gaussian radiance fields, while adaptive maintenance of anti-aliasing filters is promising but scene dependent.
+\end{abstract}
+
+\section{Introduction}
+Neural radiance field reconstruction has moved from implicit multilayer perceptrons to explicit point- or Gaussian-based scene representations. NeRF~\cite{nerf} demonstrated high-quality novel view synthesis from posed images, but its volumetric MLP representation is expensive to train and render. 3D Gaussian Splatting (3DGS)~\cite{3dgs} changed the practical tradeoff by optimizing anisotropic Gaussians and rasterizing them directly. The explicit representation enables interactive rendering, but also introduces scale-sensitive aliasing: a Gaussian set optimized for one sampling rate may flicker, over-sharpen, or lose detail when viewed at another resolution.
+
+Mip-Splatting~\cite{mipsplatting} addresses this weakness by adding a 3D smoothing filter and a 2D Mip filter. In the official NeRF Synthetic pipeline, images are converted into four scales, and the renderer is evaluated across this multi-scale test set. This makes the method a strong and relevant baseline for a SLAM course final project because it connects reconstruction, anti-aliasing, differentiable rendering, and camera-scale changes. These issues are not only graphics issues. A SLAM or robotic mapping system must reuse a reconstructed map from different viewpoints, distances, and display or planning resolutions. A reconstruction that is visually sharp at one scale but unstable at another can become unreliable for downstream perception.
+
+The goal of this project is not to invent a completely new renderer. Instead, it follows the research loop requested in the assignment: reproduce a recent 3DGS paper, identify two methodological limitations, formulate falsifiable hypotheses, modify the code, and compare the variants on the same scenes. The final evaluation intentionally includes negative and mixed results because the value of a reproduction project is the closed experimental loop, not only a positive headline number.
+
+My two modifications are:
+\begin{itemize}
+    \item I add an edge-aware reconstruction loss based on Sobel gradients of the ground truth image and evaluate whether explicit high-frequency weighting improves thin structures and object boundaries.
+    \item I add an adaptive 3D filter update rule that skips late-stage filter recomputation when median Gaussian motion and scale change are below a threshold.
+\end{itemize}
+The two changes target independent failure modes. The first is a supervision problem: the baseline loss is spatially uniform except for SSIM. The second is an optimization-maintenance problem: the baseline uses a fixed refresh schedule even after the Gaussian set has mostly stabilized. Both modifications are implemented as optional command-line flags whose default values preserve the original behavior.
+
+\section{Paper Choice and Scope}
+The selected paper is \textit{Mip-Splatting: Alias-free 3D Gaussian Splatting}, published at CVPR 2024~\cite{mipsplatting}. It satisfies the assignment constraints: it is recent, the official implementation is public, and it belongs directly to the NeRF/3DGS reconstruction family. I use the official repository as the base code and preserve its training, rendering, and metric scripts except where the two proposed improvements require edits.
+
+The reproduction scope is intentionally narrow but complete. I evaluate two NeRF Synthetic scenes, \textit{lego} and \textit{ficus}. \textit{lego} is useful because it contains sharp silhouettes, small holes, high-contrast color boundaries, and mechanical structures. \textit{ficus} is useful because it contains many thin leaf-like structures and a more organic density distribution. Both scenes are challenging for different reasons, so agreement across both scenes is more meaningful than optimizing a single favorable case.
+
+The final matrix contains four variants:
+\begin{enumerate}
+    \item \textbf{Baseline}: official Mip-Splatting behavior.
+    \item \textbf{Edge}: baseline plus the Sobel edge-aware loss.
+    \item \textbf{Adaptive filter}: baseline plus adaptive 3D filter update gating.
+    \item \textbf{Combined}: both proposed changes enabled.
+\end{enumerate}
+The same iteration count, random seed, scene data, white background setting, kernel size, train/test split, and hardware are used for all variants. This control is important because 3DGS-style methods are sensitive to densification timing and optimization history.
+
+\section{Related Work}
+\textbf{NeRF.} NeRF~\cite{nerf} represents a scene as a continuous radiance field queried along camera rays. It produces strong novel view synthesis but requires dense ray marching and slow optimization. The NeRF Synthetic dataset used in this project remains a standard benchmark with eight synthetic objects and known camera poses. Although this project uses only two scenes for the final comparison, it keeps the official data conversion protocol so that the results remain compatible with the broader benchmark structure.
+
+\textbf{3D Gaussian Splatting.} 3DGS~\cite{3dgs} replaces dense MLP sampling with explicit 3D Gaussians, optimized with color, opacity, scale, rotation, and spherical harmonics. It is much faster, but the rasterized representation can be sensitive to view scale, Gaussian footprint, and density-control heuristics. Since Gaussians are explicit primitives, small changes to pruning or densification can change both image quality and runtime.
+
+\textbf{Anti-aliasing and Mip filtering.} Classical texture mapping uses Mip maps to avoid sampling a high-frequency signal with too few pixels. Mip-Splatting applies a related idea to 3D Gaussian radiance fields. Its 3D smoothing filter adjusts the primitive representation, while its 2D Mip filter controls projected footprints during rendering. The important insight is that anti-aliasing is not simply a post-processing blur; it must be integrated with the geometric support of each Gaussian.
+
+\textbf{Density and opacity control.} Recent 3DGS variants such as Gaussian Opacity Fields~\cite{gof} show that density control and opacity-related heuristics can strongly affect reconstruction quality. The Mip-Splatting repository itself notes an integrated densification metric inspired by this line of work, reinforcing that local maintenance policies can influence both quality and efficiency. This matters for my edge-loss experiment because any new image-space gradient term may also change how many Gaussians are created and where they are placed.
+
+\section{Baseline Reproduction}
+\subsection{Implementation and Environment}
+I forked the official Mip-Splatting repository and created an \texttt{improvement} branch. The original environment file targets Python 3.7/PyTorch 1.12/CUDA 11.6. On the local RTX 4070 Laptop GPU, that conda environment failed to import PyTorch because recent conda runtime DLLs were incompatible with the old Windows PyTorch package. This failure is recorded rather than hidden because it is part of the reproducibility story.
+
+The successful environment uses Python 3.10, PyTorch 2.6.0+cu124, CUDA Toolkit 12.4, VS 2022 Build Tools, CMake, Ninja, and locally compiled CUDA extensions. The two extension packages, \texttt{diff-gaussian-rasterization} and \texttt{simple-knn}, compiled successfully for compute capability 8.9. On this Windows setup, the submodule \texttt{setup.py} files disable the ninja backend to avoid a local MSVC/CUDA path-resolution issue. This is a build-system compatibility change and does not alter the renderer math.
+
+I verified the environment with three smoke tests before running the full experiments. First, PyTorch could import CUDA and detect the RTX 4070 Laptop GPU. Second, the rasterization and KNN extensions could be imported and executed. Third, a 200-iteration \textit{lego} run completed through training, rendering, and metric evaluation. I also tested a 500-iteration combined run and a forced-skip adaptive run to confirm that the new flags were active and that the default baseline path remained intact.
+
+\subsection{Data Conversion and Evaluation Protocol}
+The data were downloaded from a public NeRF Synthetic mirror and converted with the official \texttt{convert\_blender\_data.py}. The conversion creates a multi-scale dataset. Each test view is rendered at four scales, producing 800 test images per scene. This protocol is stricter than a single-scale test because a method must preserve appearance under changes in image resolution and projected footprint.
+
+All final runs use 30,000 training iterations. The main quality metrics are PSNR, SSIM, and LPIPS. Efficiency metrics are training time in minutes, peak allocated GPU memory, render FPS, number of final Gaussians, and filter update/skip counts. Training time is measured inside the training script; render FPS is measured inside the render script over the full test split. The metrics reported in this paper are read from generated JSON/CSV files, not manually typed into the code.
+
+\subsection{Baseline Results}
+Table~\ref{tab:baseline} reports the unmodified baseline. Because the official multi-scale script evaluates 800 test images per scene, these numbers should be compared within this project protocol rather than directly against single-scale leaderboard entries. The baseline is stable and strong: both scenes exceed 32.8 dB PSNR, with LPIPS below 0.016. This establishes a difficult starting point. Any improvement must either be subtle or target a cost dimension rather than a large quality gap.
+
+\begin{table}[t]
+\centering
+\caption{Baseline reproduction on the official multi-scale NeRF Synthetic protocol.}
+\label{tab:baseline}
+\begin{tabular}{lrrrrrr}
+\toprule
+Scene & PSNR & SSIM & LPIPS & Min. & VRAM & FPS \\
+\midrule
+lego & 32.854 & 0.9828 & 0.0156 & 27.62 & 3417 & 11.47 \\
+ficus & 32.991 & 0.9881 & 0.0117 & 20.63 & 3189 & 17.68 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Identified Limitations}
+\subsection{Limitation 1: Residual Boundary Error Under Uniform Reconstruction Loss}
+Although Mip-Splatting reduces aliasing, error maps still show residual errors around high-gradient boundaries, especially the LEGO object silhouette, small holes, and high-contrast color transitions. The baseline objective combines L1 and SSIM uniformly over pixels. This objective is robust for average image quality, but it does not explicitly prefer preserving thin boundary structures. Since the method intentionally smooths Gaussian scale and opacity to avoid aliasing, there is a plausible tension between anti-aliasing and sharp local detail.
+
+The limitation is methodological rather than just a bad hyperparameter. It follows from the interaction between uniform pixel losses and smoothing-based footprint control. If two solutions have similar average L1/SSIM but one blurs small edges slightly, the objective may not penalize that enough to force additional local detail. In a pure image restoration problem, an edge-aware loss is a common remedy. In a 3DGS optimization problem, however, the same idea also changes the gradients that drive densification, opacity reset, and primitive allocation. This is why the hypothesis must be tested rather than assumed.
+
+\subsection{Limitation 2: Fixed Late-Stage 3D Filter Recalculation}
+The baseline recomputes the 3D filter frequently after densification, every 100 iterations until the final stage. On \textit{lego}, this produces 292 filter refreshes; on \textit{ficus}, it also produces 292. However, after densification ends, many Gaussians move only slightly. Recomputing a filter from all training cameras can then become a maintenance cost rather than a meaningful update.
+
+This is independent from the first limitation. The first concerns spatial supervision and reconstruction quality; the second concerns optimization maintenance and efficiency. The second limitation suggests an adaptive policy: if Gaussian centers and scales have barely changed since the previous filter refresh, skip the recomputation. The difficulty is to make the policy conservative enough that it does not break anti-aliasing. A good adaptive rule should therefore force updates after topology changes, such as densification and pruning, while becoming more selective only after the representation is nearly stable.
+
+\section{Proposed Improvements}
+\subsection{Edge-Aware Reconstruction Loss}
+For the first limitation, I add \texttt{utils/edge\_loss.py}. It converts the ground truth RGB image to luminance, applies Sobel filters, normalizes the gradient magnitude by a percentile, and uses this as a weight map. The edge map is computed from the ground truth, not from the prediction, so the weighting target is stable and does not create a feedback loop where prediction noise generates its own supervision. The loss is:
+\begin{equation}
+    \mathcal{L}_{edge} =
+    \frac{1}{|\Omega|}\sum_{p \in \Omega} w(p) \left| I(p) - \hat{I}(p) \right|.
+\end{equation}
+The total loss becomes:
+\begin{equation}
+    \mathcal{L} = (1-\lambda)\mathcal{L}_{1} + \lambda(1-\mathrm{SSIM})
+    + \alpha \mathcal{L}_{edge}.
+\end{equation}
+The default \(\alpha=0\) preserves baseline behavior. The tested edge variant uses \(\alpha=0.5\), a 500-iteration warmup, and a 0.9 edge percentile. The warmup avoids applying strong edge gradients before the scene geometry and opacity distribution are reasonable.
+
+The falsifiable hypothesis is: if high-gradient residuals are caused by insufficient edge supervision, then adding the edge-weighted term should improve PSNR by about 0.3 dB or reduce LPIPS by about 0.005 on \textit{lego} and \textit{ficus}. The hypothesis is intentionally quantitative. If the change only makes error maps look slightly different but does not improve PSNR, SSIM, or LPIPS, it should not be considered a successful method-level improvement.
+
+\subsection{Adaptive 3D Filter Update}
+For the second limitation, I add a filter-state snapshot containing Gaussian centers, scales, last update iteration, update count, skip count, and last median delta. Densification and pruning still force recomputation. After densification ends, the code checks:
+\begin{equation}
+    \Delta = \mathrm{median}_i \max
+    \left(
+    \frac{\|x_i - x_i^{old}\|_2}{s_{scene}},
+    \frac{\|\sigma_i - \sigma_i^{old}\|_1/3}{|\sigma_i^{old}|+\epsilon}
+    \right).
+\end{equation}
+If \(\Delta < 0.01\) and the filter has not exceeded \texttt{filter\_max\_skip}=500 iterations, recomputation is skipped. The max-skip rule prevents the filter from becoming stale indefinitely, even if the median delta stays small. The scene extent normalization makes the position term comparable across scenes.
+
+The hypothesis is: if late-stage Gaussian geometry changes slowly, adaptive filter updates should reduce training time by about 12\% with PSNR loss no worse than 0.1 dB. This hypothesis has two parts. Quality preservation tests whether the gate is safe. Runtime reduction tests whether filter recomputation is actually an important cost in this implementation.
+
+\subsection{Code Integration}
+The implementation is deliberately minimal. New flags are added in \texttt{OptimizationParams}. The training loop computes the edge loss only when \texttt{edge\_loss\_weight > 0} and the current iteration is after the warmup. The adaptive filter logic is isolated in helper functions: one function snapshots filter state, one function performs a refresh and records statistics, and one function decides whether a refresh is needed. The render script is only changed to record render FPS in JSON. The aggregation script reads the official metric files and the new runtime-stat files into a single CSV/JSON table.
+
+This design makes the ablations easy to run. The baseline command does not pass any new flags, so the original behavior is preserved. The edge-only command enables only the edge flags. The adaptive-only command enables only the filter gate. The combined command enables both. This separation is important because otherwise a negative result could not be assigned to a specific modification.
+
+\section{Experimental Protocol}
+\subsection{Controls}
+All final experiments use the same GPU, same conda environment, same compiled extensions, same converted dataset, and same iteration count. The scene order and variant order are scripted to reduce manual mistakes. Logs are stored separately for training, rendering, and metric evaluation. The final ZIP package contains those logs, the raw CSV/JSON table, rendered comparison PNGs, and config snapshots.
+
+The random seed is fixed at zero for all variants. This does not remove all nondeterminism from CUDA kernels, but it keeps the training setup consistent. Since the project compares modifications rather than claiming a new state of the art, using the same machine and same scripted matrix is more important than cross-machine averaging.
+
+\subsection{Metrics}
+PSNR measures pixel fidelity, SSIM measures structural similarity, and LPIPS measures learned perceptual distance. Training time and peak VRAM capture practical cost. Render FPS is measured on the test split after training. The number of Gaussians is included because many 3DGS changes appear to improve quality simply by allowing a larger primitive set. For the adaptive filter variant, filter update and skip counts are also recorded.
+
+I report all results, including failed hypotheses. No failed scene is removed. This matters for the edge-aware loss because selecting only a favorable view or only a favorable metric would create a misleading conclusion. The project treats the negative result as evidence about the training dynamics.
+
+\section{Quantitative Results}
+Table~\ref{tab:main} gives the full experiment matrix. The edge-aware loss fails on both scenes: PSNR drops by 0.075 dB on \textit{lego} and 0.066 dB on \textit{ficus}; LPIPS also becomes worse. It increases the number of Gaussians and peak memory. This suggests that edge weighting distorts the density-control dynamics instead of simply recovering sharper details.
+
+The adaptive filter is more promising. On \textit{ficus}, PSNR slightly improves from 32.991 to 32.996 while filter updates decrease from 292 to 210. Training time decreases only slightly, from 20.63 to 20.57 minutes, so the quality hypothesis holds but the 12\% speed target does not. On \textit{lego}, the adaptive gate skips only one update, preserving quality but not efficiency. The combined method follows the edge-loss behavior, confirming that the edge term is the dominant negative component.
+
+\begin{table*}[t]
+\centering
+\caption{Full comparison on two NeRF Synthetic scenes. Time is training minutes; VRAM is peak allocated MB.}
+\label{tab:main}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Scene & Variant & PSNR & SSIM & LPIPS & Time & VRAM & FPS & Gaussians & Skips \\
+\midrule
+\multirow{4}{*}{lego}
+& Baseline & 32.854 & 0.9828 & 0.0156 & 27.62 & 3417 & 11.47 & 293420 & 0 \\
+& Edge loss & 32.779 & 0.9823 & 0.0160 & 33.98 & 3672 & 11.50 & 438518 & 0 \\
+& Adaptive filter & 32.860 & 0.9827 & 0.0156 & 28.10 & 3417 & 11.31 & 293448 & 1 \\
+& Combined & 32.769 & 0.9822 & 0.0160 & 34.16 & 3671 & 11.62 & 437771 & 3 \\
+\midrule
+\multirow{4}{*}{ficus}
+& Baseline & 32.991 & 0.9881 & 0.0117 & 20.63 & 3189 & 17.68 & 189255 & 0 \\
+& Edge loss & 32.926 & 0.9878 & 0.0120 & 25.61 & 3407 & 17.55 & 313850 & 0 \\
+& Adaptive filter & 32.996 & 0.9881 & 0.0117 & 20.57 & 3187 & 17.12 & 187049 & 82 \\
+& Combined & 32.922 & 0.9878 & 0.0120 & 24.93 & 3406 & 22.19 & 313135 & 96 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Delta Analysis}
+Table~\ref{tab:delta} shows changes relative to the baseline. The most important pattern is that the edge loss produces a large increase in primitive count with a small but consistent quality decrease. The added Gaussians are therefore not buying better generalization. They may be overfitting high-gradient training pixels or changing opacity/density behavior in a way that is not rewarded by the multi-scale test set.
+
+\begin{table}[t]
+\centering
+\caption{Changes relative to the baseline. Negative LPIPS is better; negative time is faster.}
+\label{tab:delta}
+\begin{tabular}{llrrrr}
+\toprule
+Scene & Variant & \(\Delta\)PSNR & \(\Delta\)LPIPS & \(\Delta\)Time & \(\Delta\)Gauss. \\
+\midrule
+lego & Edge & -0.075 & +0.0004 & +6.35 & +145098 \\
+lego & Adaptive & +0.006 & +0.0000 & +0.48 & +28 \\
+lego & Combined & -0.085 & +0.0004 & +6.54 & +144351 \\
+\midrule
+ficus & Edge & -0.066 & +0.0003 & +4.98 & +124595 \\
+ficus & Adaptive & +0.005 & +0.0000 & -0.06 & -2206 \\
+ficus & Combined & -0.069 & +0.0003 & +4.30 & +123880 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The adaptive filter delta is nearly neutral in quality. On \textit{ficus}, it skips 82 refreshes and slightly reduces final Gaussian count. On \textit{lego}, the gate is almost always open because the median geometry/scale delta exceeds the threshold. This is not a failure of correctness; it means the conservative policy decides that \textit{lego} still needs refreshes. The result is a safe but weak efficiency improvement.
+
+\subsection{Ablation Discussion}
+The edge-only and adaptive-only variants isolate the contribution of each modification. Edge-only is consistently negative. The number of Gaussians increases from 293k to 439k on \textit{lego} and from 189k to 314k on \textit{ficus}. This indicates that the extra loss changes the gradient field seen by densification, encouraging more points in high-gradient regions without improving multi-scale test quality.
+
+Adaptive-only is scene dependent. The \textit{ficus} scene benefits from many skipped refreshes because its optimized geometry appears more stable after densification. The \textit{lego} scene remains sensitive under the median delta threshold, so most scheduled refreshes still occur. The adaptive rule is therefore safe but conservative. A more aggressive percentile or threshold could improve runtime, but this report keeps the predeclared threshold to avoid tuning after seeing the results.
+
+The combined variant is especially informative. If the adaptive filter had interacted positively with edge loss, the combined result might have recovered some quality or runtime. Instead, combined performance closely follows the edge-only variant. This shows that the edge loss is the dominant factor when both changes are enabled, and that adaptive filter gating is not strong enough to compensate for the additional Gaussian growth caused by edge weighting.
+
+\section{Qualitative Results}
+Figures~\ref{fig:lego0}--\ref{fig:ficus100} show fixed test views chosen before comparing metrics. Each panel includes ground truth, baseline, edge-only, adaptive-only, combined, and two error maps. The visual differences are subtle because all variants produce high-quality reconstructions, but the error maps reveal that edge loss does not remove the main residuals. In several views it preserves local contrast while adding small structured errors elsewhere. Adaptive filtering is visually almost indistinguishable from the baseline, consistent with the near-identical PSNR and LPIPS values.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/lego_view_00000_comparison.png}
+\caption{\textit{lego} test view 00000. Edge loss does not reduce the dominant silhouette and internal high-frequency residuals.}
+\label{fig:lego0}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/lego_view_00100_comparison.png}
+\caption{\textit{lego} test view 00100. Adaptive filter remains visually close to the baseline, matching the quantitative result.}
+\label{fig:lego100}
+\end{figure*}
+
+The \textit{lego} panels show why edge-aware weighting is tempting. The largest visible errors appear near sharp object boundaries and high-contrast internal details. However, the edge variant does not consistently reduce these errors. One explanation is that the baseline already uses SSIM and densification to handle local structure, so the extra Sobel term mostly changes the allocation of Gaussians rather than correcting a missing signal. Another explanation is that multi-scale evaluation rewards stability across resolution, while the edge term emphasizes high-frequency training pixels at their observed scale.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/ficus_view_00000_comparison.png}
+\caption{\textit{ficus} test view 00000. Thin leaf structures remain the main difficult regions across variants.}
+\label{fig:ficus0}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures/ficus_view_00100_comparison.png}
+\caption{\textit{ficus} test view 00100. The adaptive variant preserves image quality while skipping many filter refreshes.}
+\label{fig:ficus100}
+\end{figure*}
+
+The \textit{ficus} panels support the adaptive filter interpretation. The adaptive result is difficult to distinguish from the baseline even though it skips many refreshes. This means that, at least for this scene and threshold, the skipped recomputations were not perceptually necessary. The result is useful even though the wall-clock speedup is small: it shows that filter maintenance can be made conditional without immediately damaging the anti-aliasing behavior.
+
+\section{Failure Analysis}
+\subsection{Why the Edge Loss Failed}
+The edge-loss result is a useful negative finding. A Sobel-weighted L1 term assumes that the main problem is under-penalized image-space detail. In Mip-Splatting, the optimization is more coupled. Image residuals affect not only color and opacity but also density control. Adding a high-gradient weight can encourage the optimizer to create more Gaussians around silhouettes and textured regions. More Gaussians can help if they represent stable geometry, but they can also create over-specialized local primitives that hurt multi-scale generalization.
+
+The loss also interacts with anti-aliasing. Mip-Splatting deliberately smooths Gaussian footprints to avoid unstable high-frequency behavior. A strong edge term pushes in the opposite direction. The final metrics suggest that the tested weight, \(\alpha=0.5\), is too large for this mature baseline. A smaller weight, a later warmup, or a mask restricted to uncertain alpha boundaries might be safer. However, those are new hypotheses and should be tested in future work rather than retroactively tuned here.
+
+\subsection{Why Adaptive Filtering Was Only Partially Successful}
+Adaptive filtering preserved quality, which is the most important safety property. The weak part is runtime. On \textit{ficus}, 82 refreshes are skipped, but training time changes by only about 0.06 minutes. This implies that the 3D filter refresh is not a dominant cost for the measured setup, or that skipped refreshes occur during phases where other work dominates the iteration time. On \textit{lego}, the gate skips only one refresh, so no speedup should be expected.
+
+This result does not invalidate the adaptive idea. It narrows the claim. The method is better described as a quality-preserving filter maintenance policy than as a guaranteed speedup. To turn it into a runtime improvement, future work should profile filter recomputation separately, identify which camera/filter operations dominate, and apply a more targeted gate. For example, a rule based on visible Gaussians or projected footprint change might skip more useful work than a global median over all Gaussians.
+
+\section{Threats to Validity}
+The first limitation is scale. The final project runs two scenes rather than the full eight-scene NeRF Synthetic benchmark. This is acceptable for the course deadline but means the conclusions should be interpreted as evidence, not a universal claim. The two selected scenes are deliberately different, but they do not cover all object types.
+
+The second limitation is hardware and software. The official paper environment uses older PyTorch/CUDA versions, while this reproduction uses a modern Windows CUDA 12.4 stack. The baseline compiles and produces stable metrics, but small numerical differences from the official environment are possible. All variants in this report share the same environment, so the internal comparison remains fair.
+
+The third limitation is stochasticity. A single seed is used for the final matrix. Multiple seeds would be stronger, especially for small PSNR differences. The large edge-loss trends, such as the large Gaussian count increase and consistent metric decrease, are unlikely to be explained only by noise, but the tiny adaptive PSNR changes should not be overinterpreted.
+
+The fourth limitation is profiling. The adaptive filter experiment measures full training time, not isolated filter-refresh time. This is the right end-to-end metric for the project, but it makes it harder to explain exactly where time was saved or lost. A production-quality efficiency paper would include profiler traces and per-operation timing.
+
+\section{Reproducibility Package}
+The repository root contains \texttt{README\_IMPROVEMENT.md}, which lists the environment, build commands, data conversion commands, experiment commands, and output locations. The final ZIP package contains:
+\begin{itemize}
+    \item raw metric CSV/JSON files with quality, runtime, memory, FPS, Gaussian count, seed, and filter skip counts;
+    \item training, rendering, and metric logs for every scene and variant;
+    \item selected rendered PNGs from fixed views for ground truth and all variants;
+    \item comparison panels with error maps;
+    \item config and runtime JSON files from the output directories.
+\end{itemize}
+This package is meant to make the report auditable. The PDF summarizes the results, but the raw files allow a grader to check that the numbers were generated by the scripts rather than hand-edited.
+
+\section{Assignment Compliance}
+Table~\ref{tab:compliance} summarizes how the project matches the final-project requirements. The purpose of this table is not to replace the technical discussion, but to make the evaluation trace explicit. Each requirement is backed by either a code change, a script, an output file, or a section of this report.
+
+\begin{table}[t]
+\centering
+\caption{Checklist mapping assignment requirements to submitted artifacts.}
+\label{tab:compliance}
+\begin{tabular}{p{0.43\columnwidth}p{0.47\columnwidth}}
+\toprule
+Requirement & Submitted evidence \\
+\midrule
+2024+ paper with public code & Mip-Splatting, CVPR 2024, official repo base. \\
+Baseline reproduction & \textit{lego} and \textit{ficus} baseline rows in Table~\ref{tab:baseline}. \\
+Two independent limitations & Boundary-loss limitation and fixed-filter-maintenance limitation. \\
+Two method changes & Edge-aware loss and adaptive 3D filter update flags. \\
+Ablations & Baseline, edge-only, adaptive-only, and combined rows in Table~\ref{tab:main}. \\
+Quality and efficiency metrics & PSNR, SSIM, LPIPS, time, VRAM, FPS, Gaussian count. \\
+Visual comparison & Four fixed-view panels with rendered PNGs and error maps. \\
+Raw data package & CSV/JSON metrics, logs, selected PNGs, and config snapshots. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The most important compliance decision is that failed hypotheses are retained. The edge-aware loss is not removed from the report even though it is worse than the baseline. The adaptive filter is not described as a full speedup even though it preserves quality, because the measured runtime reduction is too small. This keeps the project aligned with the requirement for honest analysis rather than cherry-picked results.
+
+\section{Exact Command Summary}
+The experiment matrix is controlled by \texttt{scripts/run\_slam\_final\_experiments.py}. For the final run, the command uses the converted \texttt{multi-scale} dataset, outputs models under \texttt{outputs/slam\_final}, writes logs under \texttt{logs/slam\_final}, evaluates \textit{lego} and \textit{ficus}, enables the four variants, and trains each run for 30,000 iterations. The variant definitions are fixed inside the script: baseline has no new flags, edge enables \texttt{edge\_loss\_weight=0.5}, adaptive enables \texttt{adaptive\_filter\_update}, and combined enables both.
+
+After training, rendering, and metric evaluation, the aggregation script reads each model directory and writes \texttt{results/slam\_final\_metrics.csv} and \texttt{results/slam\_final\_metrics.json}. These files include one row per scene and variant. The figure script then selects the fixed test views and creates the four comparison panels in \texttt{results/figures}. This script-based workflow reduces manual intervention: the final tables in this report are copied from the generated CSV, and the visual panels are built from saved render outputs.
+
+The repository also includes \texttt{environment\_windows.yml}. This file is not claimed to be the original paper environment; it is the local reproduction environment needed for the RTX 4070 Laptop GPU and CUDA 12.4. The official environment failure is described in the README so that a future reader understands why a newer PyTorch stack was used. Since all variants share the same environment, the comparison remains fair even if exact numbers differ slightly from the paper's machine.
+
+\section{Discussion}
+The first hypothesis is rejected. Edge-aware L1 sounds reasonable because the baseline error maps show high-gradient residuals, but the experiment shows that directly upweighting Sobel regions is not enough. In 3DGS training, reconstruction loss also drives densification and opacity behavior. The edge loss increases Gaussian count, memory, and runtime while slightly worsening all quality metrics. The likely reason is that the added term overemphasizes alpha boundaries and textured regions already handled by SSIM and densification, causing the optimizer to allocate extra Gaussians without improving multi-scale generalization.
+
+The second hypothesis is partially supported. Adaptive filter updates preserve quality on both scenes and reduce refresh count substantially on \textit{ficus}. However, the expected 12\% training-time gain does not appear. On this implementation, 3D filter recomputation is not the dominant cost; rasterization, gradient computation, and densification dominate total runtime. Also, the threshold is conservative, especially for \textit{lego}. A future version should profile filter computation separately and use a percentile-based or camera-visibility-aware criterion rather than a single global median.
+
+The broader lesson is that 3DGS systems are highly coupled. A loss that looks local in image space can change the geometry, opacity, and number of primitives. A maintenance policy that looks like a runtime optimization may be limited by other costs. For a SLAM-style system, these lessons matter because mapping pipelines must balance reconstruction quality, map size, memory, and update cost at the same time.
+
+\section{Conclusion}
+This project reproduced Mip-Splatting on two NeRF Synthetic scenes and implemented two independent method-level modifications. The baseline reproduction is strong, reaching 32.854 dB PSNR on \textit{lego} and 32.991 dB on \textit{ficus}. The edge-aware reconstruction loss is a clear negative result: it increases Gaussian count and resource usage while slightly worsening PSNR, SSIM, and LPIPS. The adaptive 3D filter update is a mixed result: it preserves quality and skips many refreshes on \textit{ficus}, but it does not achieve the expected training-time reduction and is nearly inactive on \textit{lego}.
+
+These results satisfy the main goal of the project: they reproduce a recent 3DGS paper, identify two independent limitations, test two falsifiable hypotheses, run ablations, and report the outcomes honestly. Future work should test weaker or delayed edge-aware supervision, design a filter gate based on projected footprint stability, and evaluate the full NeRF Synthetic benchmark with multiple seeds.
+
+\section*{Reproducibility Checklist}
+All code changes are in the \texttt{improvement} branch. The repository root contains \texttt{README\_IMPROVEMENT.md}, exact commands, environment notes, logs, raw JSON/CSV metrics, and generated comparison figures. The submitted ZIP contains rendered PNGs, raw metrics, logs, and command/config snapshots. No metrics were edited by hand.
+
+\begin{thebibliography}{9}
+\bibitem{nerf}
+B. Mildenhall, P. P. Srinivasan, M. Tancik, J. T. Barron, R. Ramamoorthi, and R. Ng, ``NeRF: Representing Scenes as Neural Radiance Fields for View Synthesis,'' in \emph{ECCV}, 2020.
+
+\bibitem{3dgs}
+B. Kerbl, G. Kopanas, T. Leimkuehler, and G. Drettakis, ``3D Gaussian Splatting for Real-Time Radiance Field Rendering,'' \emph{ACM Transactions on Graphics}, 2023.
+
+\bibitem{mipsplatting}
+Z. Yu, A. Chen, B. Huang, T. Sattler, and A. Geiger, ``Mip-Splatting: Alias-free 3D Gaussian Splatting,'' in \emph{CVPR}, 2024.
+
+\bibitem{gof}
+Z. Yu et al., ``Gaussian Opacity Fields: Efficient Adaptive Surface Reconstruction in Unbounded Scenes,'' 2024.
+\end{thebibliography}
+
+\end{document}

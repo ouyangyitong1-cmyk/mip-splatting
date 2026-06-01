@@ -30,6 +30,6 @@ setup(
             extra_compile_args={"nvcc": [], "cxx": cxx_compiler_flags})
         ],
     cmdclass={
-        'build_ext': BuildExtension
+        'build_ext': BuildExtension.with_options(use_ninja=(os.name != 'nt'))
     }
 )

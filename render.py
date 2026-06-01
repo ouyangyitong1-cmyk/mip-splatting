@@ -12,6 +12,8 @@
 import torch
 from scene import Scene
 import os
+import json
+import time
 from tqdm import tqdm
 from os import makedirs
 from gaussian_renderer import render
@@ -23,16 +25,29 @@ from gaussian_renderer import GaussianModel
 
 def render_set(model_path, name, iteration, views, gaussians, pipeline, background, kernel_size, scale_factor):
     render_path = os.path.join(model_path, name, "ours_{}".format(iteration), f"test_preds_{scale_factor}")
-    gts_path = os.path.join(model_path, name, "ours_{}".format(iteration), f"gt_{scale_factor}")\
+    gts_path = os.path.join(model_path, name, "ours_{}".format(iteration), f"gt_{scale_factor}")
 
     makedirs(render_path, exist_ok=True)
     makedirs(gts_path, exist_ok=True)
 
+    render_start = time.time()
     for idx, view in enumerate(tqdm(views, desc="Rendering progress")):
         rendering = render(view, gaussians, pipeline, background, kernel_size=kernel_size)["render"]
         gt = view.original_image[0:3, :, :]
         torchvision.utils.save_image(rendering, os.path.join(render_path, '{0:05d}'.format(idx) + ".png"))
         torchvision.utils.save_image(gt, os.path.join(gts_path, '{0:05d}'.format(idx) + ".png"))
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    elapsed = max(time.time() - render_start, 1e-6)
+    stats = {
+        "split": name,
+        "iteration": iteration,
+        "num_views": len(views),
+        "render_seconds": elapsed,
+        "fps": len(views) / elapsed,
+    }
+    with open(os.path.join(model_path, f"{name}_render_stats.json"), "w") as stats_file:
+        json.dump(stats, stats_file, indent=2)
 
 def render_sets(dataset : ModelParams, iteration : int, pipeline : PipelineParams, skip_train : bool, skip_test : bool):
     with torch.no_grad():

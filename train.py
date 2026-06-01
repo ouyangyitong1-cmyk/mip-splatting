@@ -15,8 +15,11 @@ import open3d as o3d
 import cv2
 import torch
 import random
+import json
+import time
 from random import randint
 from utils.loss_utils import l1_loss, ssim
+from utils.edge_loss import edge_aware_l1_loss
 from gaussian_renderer import render, network_gui
 import sys
 from scene import Scene, GaussianModel
@@ -47,7 +50,53 @@ def create_offset_gt(image, offset):
     image = torch.nn.functional.grid_sample(image[None], id_coords[None], align_corners=True, padding_mode="border")[0]
     return image
 
+@torch.no_grad()
+def snapshot_filter_state(gaussians, iteration):
+    return {
+        "iteration": iteration,
+        "xyz": gaussians.get_xyz.detach().clone(),
+        "scaling": gaussians.get_scaling.detach().clone(),
+        "updates": 0,
+        "skips": 0,
+        "last_delta": 0.0,
+    }
+
+@torch.no_grad()
+def refresh_3D_filter(gaussians, cameras, filter_state, iteration, reason):
+    gaussians.compute_3D_filter(cameras=cameras)
+    new_state = snapshot_filter_state(gaussians, iteration)
+    if filter_state is not None:
+        new_state["updates"] = filter_state.get("updates", 0) + 1
+        new_state["skips"] = filter_state.get("skips", 0)
+    print("[ITER {}] 3D filter refreshed ({})".format(iteration, reason))
+    return new_state
+
+@torch.no_grad()
+def should_refresh_3D_filter(gaussians, filter_state, iteration, scene_extent, opt):
+    if filter_state is None:
+        return True, "missing_state", 0.0
+    if iteration - filter_state["iteration"] >= opt.filter_max_skip:
+        return True, "max_skip", filter_state.get("last_delta", 0.0)
+    if filter_state["xyz"].shape != gaussians.get_xyz.shape:
+        return True, "topology_changed", 1.0
+
+    xyz_delta = torch.linalg.norm(gaussians.get_xyz.detach() - filter_state["xyz"], dim=1)
+    xyz_delta = xyz_delta / max(float(scene_extent), 1e-6)
+
+    current_scaling = gaussians.get_scaling.detach()
+    scaling_delta = torch.abs(current_scaling - filter_state["scaling"])
+    scaling_delta = scaling_delta / filter_state["scaling"].abs().clamp_min(1e-6)
+    scaling_delta = scaling_delta.mean(dim=1)
+
+    delta = torch.maximum(xyz_delta, scaling_delta).median().item()
+    if delta >= opt.filter_delta_threshold:
+        return True, "delta_{:.5f}".format(delta), delta
+    return False, "delta_{:.5f}".format(delta), delta
+
 def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from):
+    wall_start_time = time.time()
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
     first_iter = 0
     tb_writer = prepare_output_and_logger(dataset)
     gaussians = GaussianModel(dataset.sh_degree)
@@ -73,7 +122,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         if camera.image_width >= 800:
             highresolution_index.append(index)
 
-    gaussians.compute_3D_filter(cameras=trainCameras)
+    filter_state = refresh_3D_filter(gaussians, trainCameras, None, first_iter, "initial")
 
     viewpoint_stack = None
     ema_loss_for_log = 0.0
@@ -133,6 +182,9 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         Ll1 = l1_loss(image, gt_image)
         loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim(image, gt_image))
+        if opt.edge_loss_weight > 0.0 and iteration > opt.edge_loss_warmup:
+            Ledge = edge_aware_l1_loss(image, gt_image, percentile=opt.edge_loss_percentile)
+            loss = loss + opt.edge_loss_weight * Ledge
         loss.backward()
 
         iter_end.record()
@@ -161,7 +213,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 if iteration > opt.densify_from_iter and iteration % opt.densification_interval == 0:
                     size_threshold = 20 if iteration > opt.opacity_reset_interval else None
                     gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_extent, size_threshold)
-                    gaussians.compute_3D_filter(cameras=trainCameras)
+                    filter_state = refresh_3D_filter(gaussians, trainCameras, filter_state, iteration, "densification")
 
                 if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
                     gaussians.reset_opacity()
@@ -169,7 +221,16 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if iteration % 100 == 0 and iteration > opt.densify_until_iter:
                 if iteration < opt.iterations - 100:
                     # don't update in the end of training
-                    gaussians.compute_3D_filter(cameras=trainCameras)
+                    if opt.adaptive_filter_update:
+                        update_filter, reason, delta = should_refresh_3D_filter(gaussians, filter_state, iteration, scene.cameras_extent, opt)
+                        filter_state["last_delta"] = delta
+                        if update_filter:
+                            filter_state = refresh_3D_filter(gaussians, trainCameras, filter_state, iteration, reason)
+                        else:
+                            filter_state["skips"] = filter_state.get("skips", 0) + 1
+                            print("[ITER {}] 3D filter skipped ({})".format(iteration, reason))
+                    else:
+                        filter_state = refresh_3D_filter(gaussians, trainCameras, filter_state, iteration, "fixed_interval")
         
             # Optimizer step
             if iteration < opt.iterations:
@@ -179,6 +240,23 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if (iteration in checkpoint_iterations):
                 print("\n[ITER {}] Saving Checkpoint".format(iteration))
                 torch.save((gaussians.capture(), iteration), scene.model_path + "/chkpnt" + str(iteration) + ".pth")
+
+    train_stats = {
+        "iterations": opt.iterations,
+        "train_minutes": (time.time() - wall_start_time) / 60.0,
+        "peak_vram_mb": torch.cuda.max_memory_allocated() / (1024.0 * 1024.0) if torch.cuda.is_available() else None,
+        "num_gaussians": int(gaussians.get_xyz.shape[0]),
+        "edge_loss_weight": opt.edge_loss_weight,
+        "edge_loss_warmup": opt.edge_loss_warmup,
+        "edge_loss_percentile": opt.edge_loss_percentile,
+        "adaptive_filter_update": opt.adaptive_filter_update,
+        "filter_delta_threshold": opt.filter_delta_threshold,
+        "filter_max_skip": opt.filter_max_skip,
+        "filter_updates": filter_state.get("updates", 0) if filter_state else 0,
+        "filter_skips": filter_state.get("skips", 0) if filter_state else 0,
+    }
+    with open(os.path.join(scene.model_path, "train_stats.json"), "w") as stats_file:
+        json.dump(train_stats, stats_file, indent=2)
 
 def prepare_output_and_logger(args):    
     if not args.model_path:

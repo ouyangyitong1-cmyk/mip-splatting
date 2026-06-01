@@ -92,6 +92,12 @@ class OptimizationParams(ParamGroup):
         self.densify_from_iter = 500
         self.densify_until_iter = 15_000
         self.densify_grad_threshold = 0.0002
+        self.edge_loss_weight = 0.0
+        self.edge_loss_warmup = 500
+        self.edge_loss_percentile = 0.9
+        self.adaptive_filter_update = False
+        self.filter_delta_threshold = 0.01
+        self.filter_max_skip = 500
         super().__init__(parser, "Optimization Parameters")
 
 def get_combined_args(parser : ArgumentParser):
