@@ -2,6 +2,8 @@
 
 This branch reproduces and modifies the official Mip-Splatting codebase for the SLAM final project. All reported numbers were run on an NVIDIA GeForce RTX 4070 Laptop GPU with CUDA 12.4 on Windows.
 
+GitHub branch: https://github.com/ouyangyitong1-cmyk/mip-splatting/tree/improvement
+
 ## Improvements
 
 1. **Edge-aware reconstruction loss** (`utils/edge_loss.py`, `train.py`)
