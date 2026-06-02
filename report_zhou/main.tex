@@ -1,0 +1,324 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\title{Reproducing Mip-Splatting on Distinct Synthetic Objects with Edge Supervision and Adaptive Filter Maintenance}
+
+\author{\IEEEauthorblockN{Chenglong Zhou}
+\IEEEauthorblockA{Student ID: 2335052729\\
+SLAM Technology Final Project}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Mip-Splatting improves 3D Gaussian Splatting by adding anti-aliasing filters that make Gaussian primitives more stable across image scales. This report reproduces the official pipeline on two NeRF Synthetic objects, \textit{chair} and \textit{drums}, and evaluates two independent modifications. The first modification adds a Sobel-weighted edge reconstruction loss to emphasize high-gradient pixels. The second modification makes late-stage 3D filter recomputation conditional on measured Gaussian position and scale changes. The baseline reaches 35.538 dB PSNR on \textit{chair} and 26.477 dB on \textit{drums}. The edge loss is a negative result on both scenes: it lowers PSNR, worsens LPIPS, increases peak memory, and creates many more Gaussians. The adaptive filter update is safer but scene dependent: it slightly improves \textit{chair} to 35.614 dB and skips 118 filter refreshes, while \textit{drums} remains quality-neutral but becomes slower end-to-end. These results show that Mip-Splatting's density control is sensitive to image-space loss changes, and that filter-maintenance policies must be evaluated with full training time rather than only update counts.
+\end{abstract}
+
+\section{Introduction}
+Visual SLAM and neural reconstruction systems share a practical requirement: a scene representation should be accurate, inspectable, and efficient to render from new viewpoints. NeRF~\cite{nerf} demonstrated high-quality novel-view synthesis with neural radiance fields, but ray marching through a multilayer perceptron is expensive. 3D Gaussian Splatting (3DGS)~\cite{3dgs} moved the representation toward explicit anisotropic Gaussian primitives, making rendering much faster and bringing neural reconstruction closer to interactive mapping workflows.
+
+The explicit representation also introduces a scale problem. A set of optimized Gaussians may match training images at one resolution but show aliasing, flickering, or overly sharp projections at another. Mip-Splatting~\cite{mipsplatting} addresses this by adding a 3D smoothing filter and a 2D Mip filter. The method is a natural final project topic for SLAM because it connects map primitives, differentiable rendering, anti-aliasing, and maintenance of a changing map.
+
+This project follows a reproduction-plus-improvement format. Instead of claiming a new general method, it asks two concrete questions. First, if residual errors often occur near silhouettes, texture boundaries, and thin structures, can edge-aware supervision improve reconstruction? Second, if the 3D filter is recomputed repeatedly after densification, can those updates be skipped when the Gaussian map has already stabilized? Both questions are evaluated with the same dataset, same scenes, same seed, and same 30000-iteration budget.
+
+The contributions are:
+\begin{itemize}
+    \item a local reproduction of Mip-Splatting on the distinct NeRF Synthetic scenes \textit{chair} and \textit{drums};
+    \item a Sobel-gradient edge reconstruction term with command-line controls;
+    \item a convergence-aware 3D filter update rule with recorded update and skip counts;
+    \item a complete ablation matrix over baseline, edge-only, adaptive-only, and combined variants.
+\end{itemize}
+
+\section{Related Work}
+\subsection{Radiance Fields and Gaussian Splatting}
+NeRF~\cite{nerf} represents a scene with a continuous neural field queried along camera rays. Its quality is high, but training and rendering cost limit direct use in real-time mapping. 3DGS~\cite{3dgs} instead optimizes explicit Gaussian primitives with position, opacity, anisotropic covariance, and color coefficients. Differentiable rasterization makes it fast enough for interactive rendering, while densification and pruning adapt the number of primitives during training.
+
+\subsection{Anti-Aliasing for Explicit Scene Primitives}
+Mip-Splatting~\cite{mipsplatting} observes that Gaussian primitives can alias when projected at different scales. Its 3D smoothing filter regularizes primitive support in object space, while the 2D Mip filter controls the projected footprint in image space. The official NeRF Synthetic protocol converts each scene into multi-scale image sets, so the evaluation measures whether reconstruction remains stable across resolutions rather than only at one fixed scale.
+
+\subsection{Loss Design and Map Maintenance}
+Loss functions in splatting methods affect more than pixel values. They also influence which Gaussians are split, cloned, pruned, or retained. A stronger loss on edge pixels can therefore change the map topology and memory footprint. Maintenance operations have a similar role. Recomputing filters may preserve anti-aliasing quality, but repeated updates cost time and can be redundant after the map stabilizes. These two issues motivate the edge-loss and adaptive-filter ablations in this report.
+
+\section{Baseline Reproduction}
+\subsection{Environment}
+The official repository documents an older CUDA and PyTorch environment. On the local Windows system with an NVIDIA RTX 4070 Laptop GPU, that stack was unstable because of runtime DLL and compiler compatibility issues. The final reproduction uses Python 3.10, PyTorch 2.6.0+cu124, CUDA Toolkit 12.4, Visual Studio Build Tools, and the repository's custom CUDA extensions compiled locally. This environment difference is recorded because exact paper-table reproduction should not hide platform changes.
+
+All variants use the same hardware, converted data, random seed, white background setting, kernel size 0.1, and 30000 training iterations. The numbers should be read as internally fair local ablations rather than a direct comparison against a different machine or CUDA version.
+
+\subsection{Dataset}
+The experiments use two NeRF Synthetic scenes that are intentionally different from the other local submission. \textit{chair} contains curved fabric, thin legs, and a high-contrast silhouette. It is suitable for testing whether edge-aware supervision helps object boundaries. \textit{drums} contains multiple cylinders, shiny highlights, and internal structures, making it a harder scene for both quality and training efficiency. The raw scenes are converted with the official \texttt{convert\_blender\_data.py} script into the multi-scale protocol used by Mip-Splatting.
+
+\subsection{Metrics}
+Image quality is measured with PSNR, SSIM, and LPIPS. Efficiency is measured with training minutes, peak allocated VRAM, test-render FPS, final Gaussian count, and the number of 3D filter updates/skips. Gaussian count is included because a method can appear sharper while silently using a much larger map. Filter skip counts are included because the adaptive policy's main expected benefit is fewer refreshes.
+
+\section{Identified Limitations}
+\subsection{Limitation 1: Boundary Residuals Are Not Explicitly Targeted}
+Mip-Splatting's baseline loss is strong, but it does not explicitly distinguish flat regions from high-gradient regions. In SLAM-style reconstruction, silhouettes and object boundaries are often important because they affect perceived geometry and map readability. A natural limitation is therefore that boundary residuals may remain even when global PSNR is high.
+
+\subsection{Limitation 2: Filter Maintenance Uses a Fixed Schedule}
+The 3D smoothing filter protects anti-aliased rendering, but a fixed late-stage recomputation schedule may not match the actual state of optimization. If the Gaussian positions and scales barely move, refreshing the filter may be redundant. If they are still changing, skipping refreshes may damage quality. A useful maintenance rule should therefore react to measured map changes rather than only iteration number.
+
+\section{Proposed Improvements}
+\subsection{Sobel-Weighted Edge Loss}
+The first modification changes supervision. For each ground-truth image, the method computes luminance and applies Sobel filters in the horizontal and vertical directions. The gradient magnitude is normalized by a percentile value so that strong edges receive higher weights without letting a few pixels dominate. The edge reconstruction term is
+\begin{equation}
+    \mathcal{L}_{edge}=\frac{1}{|\Omega|}\sum_{p\in\Omega}w(p)|I(p)-\hat I(p)|.
+\end{equation}
+The total objective is
+\begin{equation}
+    \mathcal{L}=(1-\lambda)\mathcal{L}_{1}+\lambda(1-\mathrm{SSIM})+\alpha\mathcal{L}_{edge}.
+\end{equation}
+The tested setting is \(\alpha=0.5\), warmup after 500 iterations, and edge percentile 0.9. The warmup avoids changing the earliest initialization phase. The hypothesis is that high-gradient supervision should reduce boundary residuals, especially on the detailed \textit{chair} silhouette and the structured \textit{drums} geometry.
+
+\subsection{Adaptive 3D Filter Update}
+The second modification changes maintenance rather than the image loss. After a filter refresh, the method stores a snapshot of Gaussian positions and scales. Late in training, it computes a normalized median change:
+\begin{equation}
+    \Delta = \mathrm{median}_i \max
+    \left(
+    \frac{\|x_i-x_i^{old}\|_2}{s_{scene}},
+    \frac{\|\sigma_i-\sigma_i^{old}\|_1/3}{|\sigma_i^{old}|+\epsilon}
+    \right).
+\end{equation}
+If \(\Delta<0.01\) and the maximum skip limit has not been reached, the scheduled refresh is skipped. Densification and pruning still force a refresh because they change the map structure. The tested maximum skip limit is 500 iterations. The hypothesis is that this policy should reduce filter updates while preserving quality.
+
+\subsection{Combined Variant}
+The combined variant enables both improvements. It tests whether the adaptive maintenance policy can offset the overhead introduced by edge-aware supervision and whether the two changes interfere with each other.
+
+\section{Implementation Details}
+\subsection{Code-Level Integration}
+The edge-loss implementation is isolated in \texttt{utils/edge\_loss.py}. It receives rendered RGB and target RGB tensors and returns a scalar loss term. This separation is important because it keeps the original Mip-Splatting path unchanged when \texttt{--edge\_loss\_weight} is zero. The training script only imports the new utility, checks the command-line flags, and adds the weighted term after the warmup iteration. The default value is zero, so a baseline run is still the original behavior.
+
+The adaptive filter update is implemented inside \texttt{train.py}, where the original code already maintains the 3D filter. The new logic stores a detached snapshot of Gaussian positions and scales after a refresh. Later scheduled refreshes compare the current tensors against that snapshot. If the median normalized change is below the threshold, the refresh is skipped and a counter is incremented. If densification or pruning changes the primitive set, the snapshot is invalidated and a refresh is forced. This design avoids comparing tensors with different Gaussian counts.
+
+Both modifications expose command-line flags rather than hard-coded constants. This makes the ablation matrix reproducible and avoids changing baseline behavior. It also allows the report to discuss negative results honestly: the edge loss was not removed after it failed, because the ablation itself is part of the method evaluation.
+
+\subsection{Training Driver and Logs}
+The experiment matrix is executed by \texttt{scripts/run\_slam\_final\_experiments.py}. The driver runs training, rendering, and metrics in sequence for each scene and variant. Each command is written to a log file before execution. This gives an auditable record of the exact settings used for every run, including the dataset path, model output path, iteration count, kernel size, and enabled flags.
+
+The driver does not reuse rendered images across variants. Each model is trained separately and then rendered from its own checkpoint at iteration 30000. This is slower than a shortcut, but it avoids mixing outputs from different ablations. For this submission, the final experiment root is \texttt{outputs/slam\_final\_zhou}, and the log root is \texttt{logs/slam\_final\_zhou}. These names are intentionally separate from the other local submission.
+
+\subsection{Metric Aggregation}
+The aggregation script reads each variant's \texttt{results.json}, \texttt{train\_stats.json}, and \texttt{test\_render\_stats.json}. It writes one CSV row per scene-variant pair with image quality, runtime, memory, render FPS, Gaussian count, seed, filter update count, and filter skip count. This is safer than copying numbers by hand from terminal logs. The final report tables are derived from \texttt{results/zhou\_metrics.csv}, which is included in the ZIP package.
+
+\subsection{Why Separate Scenes Matter}
+The scenes in this report are \textit{chair} and \textit{drums}. They were selected after the project plan because the user explicitly required that the roommate submission not use the same objects as the other local report. This matters academically as well as administratively. A separate scene pair reduces the chance that two reports appear to be only a renamed copy of each other, and it produces independent evidence about the same method changes.
+
+\section{Experiments}
+\subsection{Ablation Matrix}
+Four variants are evaluated on both scenes:
+\begin{itemize}
+    \item \textbf{Baseline}: original Mip-Splatting behavior with new flags disabled;
+    \item \textbf{Edge}: Sobel-weighted edge loss only;
+    \item \textbf{Adaptive}: adaptive 3D filter update only;
+    \item \textbf{Combined}: both modifications enabled.
+\end{itemize}
+Each run uses 30000 iterations and the same random seed. Rendered test images and metric logs are stored in the submission package.
+
+\subsection{Execution Protocol}
+The complete run command is:
+\begin{quote}
+\footnotesize
+\texttt{python scripts\textbackslash run\_slam\_final\_experiments.py --dataset\_dir multi-scale --output\_dir outputs\textbackslash slam\_final\_zhou --log\_dir logs\textbackslash slam\_final\_zhou --scenes chair drums --variants baseline edge adaptive\_filter combined --iterations 30000}
+\end{quote}
+After all eight runs finish, the metrics are aggregated with:
+\begin{quote}
+\footnotesize
+\texttt{python scripts\textbackslash aggregate\_slam\_final\_metrics.py --output\_dir outputs\textbackslash slam\_final\_zhou --scenes chair drums --variants baseline edge adaptive\_filter combined --csv\_path results\textbackslash zhou\_metrics.csv --json\_path results\textbackslash zhou\_metrics.json}
+\end{quote}
+Visual panels are generated from fixed views:
+\begin{quote}
+\footnotesize
+\texttt{python scripts\textbackslash make\_slam\_final\_figures.py --output\_dir outputs\textbackslash slam\_final\_zhou --figure\_dir results\textbackslash figures\_zhou --size 180 --view\_specs chair:50 chair:150 drums:50 drums:150}
+\end{quote}
+The view indices are chosen before inspecting the final metric values. This avoids selecting only favorable views after the results are known.
+
+\subsection{Quantitative Results}
+Table~\ref{tab:main} reports the full matrix. The baseline is strong on \textit{chair} and much harder on \textit{drums}. The edge-only variant is consistently worse than baseline: PSNR drops by 0.145 dB on \textit{chair} and 0.124 dB on \textit{drums}, while LPIPS also worsens. The adaptive-filter variant is safer. It improves \textit{chair} by 0.076 dB and slightly improves LPIPS, but on \textit{drums} it is almost quality-neutral and does not improve runtime.
+
+\begin{table*}[t]
+\centering
+\caption{Main results. Time is training minutes and VRAM is peak allocated MB.}
+\label{tab:main}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Scene & Variant & PSNR & SSIM & LPIPS & Time & VRAM & FPS & Gaussians & Skips \\
+\midrule
+\multirow{4}{*}{chair}
+& Baseline & 35.538 & 0.9877 & 0.0132 & 14.46 & 3362 & 20.15 & 267923 & 0 \\
+& Edge loss & 35.393 & 0.9873 & 0.0135 & 18.04 & 3564 & 18.99 & 381750 & 0 \\
+& Adaptive filter & 35.614 & 0.9877 & 0.0131 & 14.20 & 3363 & 20.99 & 268209 & 118 \\
+& Combined & 35.321 & 0.9873 & 0.0134 & 22.62 & 3566 & 10.04 & 381309 & 116 \\
+\midrule
+\multirow{4}{*}{drums}
+& Baseline & 26.477 & 0.9582 & 0.0345 & 15.82 & 3466 & 15.77 & 342503 & 0 \\
+& Edge loss & 26.353 & 0.9572 & 0.0350 & 20.35 & 3772 & 15.51 & 514924 & 0 \\
+& Adaptive filter & 26.469 & 0.9580 & 0.0348 & 18.71 & 3467 & 7.80 & 342759 & 102 \\
+& Combined & 26.349 & 0.9573 & 0.0351 & 25.12 & 3771 & 7.65 & 514047 & 102 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Resource and Maintenance Analysis}
+Table~\ref{tab:resource} summarizes resource changes relative to the baseline. Edge supervision adds 113827 Gaussians on \textit{chair} and 172421 on \textit{drums}. This is a large map-size increase for lower final quality. The likely reason is that high-gradient pixels trigger more densification near silhouettes and specular structures, but those extra primitives do not generalize better across the multi-scale test set.
+
+\begin{table}[t]
+\centering
+\caption{Resource deltas relative to baseline.}
+\label{tab:resource}
+\begin{tabular}{llrrr}
+\toprule
+Scene & Variant & \(\Delta\)Time & \(\Delta\)VRAM & \(\Delta\)Gauss. \\
+\midrule
+chair & Edge & +3.58 & +202 & +113827 \\
+chair & Adaptive & -0.27 & +2 & +286 \\
+chair & Combined & +8.15 & +204 & +113386 \\
+\midrule
+drums & Edge & +4.53 & +306 & +172421 \\
+drums & Adaptive & +2.89 & +1 & +256 \\
+drums & Combined & +9.30 & +305 & +171544 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The adaptive filter skips many refreshes: 118 on \textit{chair} and 102 on \textit{drums}. However, skip count alone is not the same as end-to-end speed. On \textit{chair}, the adaptive run is slightly faster than baseline and improves quality. On \textit{drums}, the same policy is quality-neutral but slower, and test-render FPS is lower. This indicates that total time is affected by more than filter recomputation, including rasterization, memory movement, and scene-specific Gaussian dynamics.
+
+\subsection{Scene-Wise Interpretation}
+\textbf{Chair.} The \textit{chair} scene is the more favorable case for the adaptive filter. Baseline already reaches high quality, but the adaptive variant improves PSNR from 35.538 to 35.614 dB and LPIPS from 0.0132 to 0.0131. The final Gaussian count changes by only 286 primitives, so the improvement is not caused by a much larger map. The training time also decreases slightly. This supports the idea that once the object geometry is stable, some filter refreshes can be skipped without harming anti-aliasing.
+
+The edge loss behaves differently. It increases the Gaussian count from 267923 to 381750 and raises peak memory by about 202 MB, but it reduces all three image-quality metrics. This is an important failure mode: the method spends more representational capacity but does not improve the multi-scale test set. On this scene, the edge loss appears to overfit local high-gradient pixels instead of improving robust geometry.
+
+\textbf{Drums.} The \textit{drums} scene is harder. The baseline PSNR is 26.477 dB, much lower than \textit{chair}, and the scene uses more Gaussians. The adaptive filter is nearly quality-neutral: PSNR changes by -0.008 dB, SSIM decreases slightly, and LPIPS worsens by 0.0003. These differences are small, so the policy does not collapse the reconstruction. However, training time increases from 15.82 to 18.71 minutes and render FPS decreases. This means the adaptive rule is safe but not efficient for this scene.
+
+The edge loss again increases map size substantially. The final Gaussian count rises by 172421, and peak memory increases by about 306 MB. The combined variant inherits most of this cost and does not improve quality. Therefore, the scene-wise evidence is consistent: edge supervision is not useful under the tested setting, while adaptive filter maintenance is quality-safe but only sometimes faster.
+
+\section{Qualitative Results}
+Figures~\ref{fig:chair50}--\ref{fig:drums150} show fixed test views chosen before comparing variants. Each panel includes ground truth, the four rendered variants, and two error maps. The images confirm the quantitative story: the adaptive result is visually close to or slightly cleaner than baseline on \textit{chair}, while the edge and combined variants do not produce a clear visual improvement despite their larger Gaussian counts.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_zhou/chair_view_00050_comparison.png}
+\caption{\textit{chair} view 00050. The adaptive-filter variant is visually close to baseline with slightly lower LPIPS in the aggregate metrics.}
+\label{fig:chair50}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_zhou/chair_view_00150_comparison.png}
+\caption{\textit{chair} view 00150. Edge weighting adds cost but does not visibly reduce the main object-boundary residuals.}
+\label{fig:chair150}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_zhou/drums_view_00050_comparison.png}
+\caption{\textit{drums} view 00050. The scene remains harder than \textit{chair}; edge-based variants show no clear improvement.}
+\label{fig:drums50}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_zhou/drums_view_00150_comparison.png}
+\caption{\textit{drums} view 00150. The adaptive policy preserves appearance but does not translate skipped refreshes into faster end-to-end training.}
+\label{fig:drums150}
+\end{figure*}
+
+\section{Discussion}
+\subsection{Comparison with the Initial Hypotheses}
+The edge-loss hypothesis predicted that high-gradient supervision would reduce boundary residuals and improve either PSNR or LPIPS. The experiments do not support this. On both scenes, PSNR, SSIM, and LPIPS become worse. The result is especially clear because the failure is not caused by undercapacity: the edge variants use many more Gaussians than baseline. This makes the negative conclusion stronger. The method has enough primitives to fit additional detail, but the extra detail is not beneficial under multi-scale evaluation.
+
+The adaptive-filter hypothesis predicted that stable late-stage geometry would allow fewer filter updates without damaging image quality. This is partially supported. The method skips 118 refreshes on \textit{chair} and 102 on \textit{drums}. Quality is preserved in both cases, and \textit{chair} even improves slightly. The runtime claim is weaker. Only \textit{chair} becomes slightly faster. This indicates that the adaptive policy is better viewed as a safety-preserving maintenance rule than as a guaranteed acceleration method.
+
+\subsection{Why the Edge Loss Failed}
+The edge-loss result is useful precisely because it is negative. Ordinary image regression often benefits from stronger edge supervision, but Gaussian splatting training also controls primitive creation. Upweighting high-gradient pixels encourages the optimizer to allocate more Gaussians around edges, highlights, and thin structures. In this experiment, that behavior increases memory and training time without improving the multi-scale test metrics.
+
+This also suggests a conflict between local sharpness and alias-free rendering. Mip-Splatting is designed to produce stable results across image scales. A Sobel-weighted loss encourages sharper local fitting at the observed scale, which may not help at other scales. A better version might use a smaller weight, apply edge supervision only after densification ends, or restrict the term to alpha boundaries instead of all luminance gradients.
+
+\subsection{What the Adaptive Filter Shows}
+The adaptive filter is not a universal speedup, but it is a more promising direction than the edge loss. It changes only maintenance behavior, keeps Gaussian counts almost unchanged, and preserves image quality. The \textit{chair} result is positive: PSNR improves slightly, LPIPS decreases, and training is 0.27 minutes faster while skipping 118 refreshes. The \textit{drums} result is more cautious: it skips 102 refreshes but still trains 2.89 minutes slower. This means the threshold is safe, but end-to-end runtime depends on scene-specific work outside the refresh call.
+
+For SLAM-like systems, the lesson is that a map-maintenance rule should be conservative and measurable. A dangerous rule that skips too much could damage anti-aliasing and produce unstable rendering. The current rule avoids that failure, but future work should profile per-operation cost and make thresholds scene-adaptive.
+
+\subsection{Implications for SLAM-Oriented Reconstruction}
+Although the benchmark is synthetic view synthesis rather than online SLAM, the lessons transfer to mapping systems. First, local visual sharpness is not the only objective. A map used by a SLAM system should be stable when rendered from different viewpoints and scales. The edge loss pursues local boundary fitting, but the cost is a larger map and worse multi-scale quality. In a real SLAM setting, that would mean more memory pressure and potentially less stable rendering.
+
+Second, maintenance operations should be tied to measurable map changes. The adaptive filter rule is an example of this idea. It observes the actual movement of positions and scales instead of blindly following the iteration schedule. The current implementation is simple, but it moves toward a useful principle: if the map has stabilized, maintenance work can be reduced; if the map is still changing, anti-aliasing protection should remain active.
+
+Third, efficiency should be measured end-to-end. The adaptive rule skipped many refreshes on both scenes, but only one scene became faster. A SLAM system has many interacting costs, including tracking, keyframe selection, rasterization, optimization, and memory transfer. A local optimization can be correct but still fail to reduce total runtime. This is why the report includes both skip counts and measured training minutes.
+
+\section{Submission Package}
+The final package is designed to make the results inspectable rather than only readable. The PDF report summarizes the project and contains the main tables and figures. The raw CSV and JSON metric files allow the table values to be checked. The log directory includes train, render, and metric logs for each of the eight runs. The output snapshots include configuration files and selected rendered images. The figure directory contains fixed-view comparison panels generated from the final test renders.
+
+The GitHub branch contains the source-level changes and Zhou-specific documentation. The branch name is \texttt{zhou-chenglong-final}. The root file \texttt{README\_ZHOU.md} records the student identity, scenes, commands, metric paths, and report pointer. This makes the repository and ZIP package consistent with each other.
+
+\section{Threats to Validity}
+This study uses two scenes rather than the full NeRF Synthetic benchmark. The scenes are deliberately distinct and structurally different, but they are not enough for universal conclusions. Only one random seed is used, so small differences around 0.01 dB should not be overinterpreted. The edge-loss degradation is larger and consistent across both scenes, but it should still be tested with smaller weights before being rejected in general.
+
+Another limitation is the Windows CUDA 12.4 environment. It is internally fair because every variant uses the same machine and software stack, but it is not identical to the original paper setup. Finally, runtime is measured end-to-end. This is the most practical metric for a user, but it does not isolate the exact time spent in filter recomputation. A deeper efficiency study should include profiler traces.
+
+\section{Future Work}
+The first future direction is to redesign the edge loss. A smaller weight may avoid excessive densification, and a delayed schedule could apply edge supervision only after the Gaussian set is stable. Another option is to restrict edge weighting to alpha boundaries or depth discontinuities rather than all luminance gradients. That would better match the geometric motivation of boundary reconstruction.
+
+The second direction is to make the adaptive threshold scene-aware. The same threshold works well for \textit{chair} but does not speed up \textit{drums}. A better rule could estimate the cost of filter refreshes online and combine that with quality-risk indicators. For example, the policy could skip more aggressively when validation loss is stable, but refresh more often when render residuals increase.
+
+The third direction is to evaluate more scenes and seeds. The current evidence is sufficient for a course project ablation, but not for a general claim. A full study should include all NeRF Synthetic scenes, multiple random seeds, and at least one real captured scene. It should also include profiler traces so filter-maintenance time can be separated from rasterization and optimization time.
+
+\section{Artifact Checklist and Quality Control}
+Before packaging, the submission is checked against four requirements. First, the report and README must use only the \textit{chair} and \textit{drums} scenes. This is verified by scanning the Zhou report, README, and figure directory for the scene names used in the other local submission. Second, the metrics in the paper must match the raw CSV file. This is verified by generating \texttt{results/zhou\_metrics.csv} from the output folders and then copying table values from the CSV rather than from memory. Third, the visual panels must be generated from rendered test images, not from training images or screenshots. The figure script reads \texttt{test/ours\_30000/gt\_-1} and \texttt{test/ours\_30000/test\_preds\_-1} for every variant. Fourth, the final ZIP must contain the PDF, raw metrics, logs, figures, command notes, and a GitHub branch link.
+
+The package is intentionally selective. It does not include the full raw NeRF Synthetic dataset or every saved checkpoint because those files are large and can be regenerated from the commands. Instead, it includes enough evidence to inspect the results: CSV and JSON metrics, logs for all train/render/eval stages, configuration snapshots, selected rendered images, and comparison panels. This makes the ZIP useful for grading while keeping its size reasonable.
+
+The final branch also records reproducibility at the source-code level. The code changes that matter for the project are the edge-loss utility, the training-loop flags and adaptive-filter counters, the experiment driver, the metric aggregator, the figure generator, and the Zhou README/report files. Generated training outputs are kept in the ZIP rather than committed to Git, because committing large render folders would make the repository harder to inspect. This division keeps the repository focused on code and documentation while the ZIP carries experiment evidence.
+
+One final quality-control rule is that negative results remain visible. The edge-loss variants are worse on both scenes, but they are still included in the tables, logs, figures, and discussion. This is important for a reproduction project because a failed hypothesis can still be informative. It shows that Mip-Splatting's optimization is sensitive to loss design and that method changes should be judged by full ablations rather than by intuition about sharper edges.
+
+\begin{table*}[t]
+\centering
+\caption{Artifact evidence included or referenced by the final submission package.}
+\label{tab:artifacts}
+\begin{tabular}{p{0.28\textwidth}p{0.22\textwidth}p{0.42\textwidth}}
+\toprule
+Requirement & Evidence & Purpose \\
+\midrule
+Student-specific report & \texttt{2335052729\_...pdf} & Final English IEEE-style report for Chenglong Zhou. \\
+Raw metrics & \texttt{results/zhou\_metrics.csv} and JSON & Verifies every value in Tables~\ref{tab:main} and~\ref{tab:resource}. \\
+Training logs & \texttt{logs/slam\_final\_zhou} & Records train, render, and metric commands for all eight runs. \\
+Rendered evidence & Selected files from \texttt{outputs/slam\_final\_zhou} & Allows visual inspection of ground truth, baseline, edge, adaptive, and combined outputs. \\
+Comparison figures & \texttt{results/figures\_zhou} & Fixed-view panels for \textit{chair} and \textit{drums}. \\
+Source changes & GitHub branch \texttt{zhou-chenglong-final} & Contains the code, scripts, and README needed to reproduce the ablations. \\
+Command record & README and package notes & Lists the exact commands used for conversion, training, aggregation, and figure generation. \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:artifacts} is also used as a final consistency check. If a reported metric cannot be traced to a CSV row, it should not appear in the report. If a figure cannot be traced to a fixed view in the rendered test set, it should not be used as qualitative evidence. If a code change cannot be found in the GitHub branch, it should not be described as part of the method. This simple traceability rule prevents the final submission from mixing draft materials with final experimental evidence.
+
+The final ZIP therefore has two roles. It is a submission bundle for grading, and it is a compact reproducibility archive. A reader can open the PDF for the narrative, inspect the CSV for the numbers, inspect the logs for the commands, and inspect the rendered panels for visual behavior. The branch link provides the source changes without forcing the ZIP to contain the entire training output tree.
+
+\section{Conclusion}
+This report reproduced Mip-Splatting on \textit{chair} and \textit{drums} and tested two independent modifications. The Sobel-weighted edge loss is rejected under the tested setting because it lowers quality and greatly increases representation size. The adaptive filter update is partially supported because it preserves quality and skips many refreshes, with a small positive result on \textit{chair} and a neutral but slower result on \textit{drums}. The main lesson is that Mip-Splatting already balances sharpness, density control, and anti-aliasing carefully. Improvements should therefore be evaluated with both quality metrics and map-maintenance costs, not only visual intuition.
+
+\section*{Reproducibility Statement}
+The code for this submission is available at the \href{https://github.com/ouyangyitong1-cmyk/mip-splatting/tree/zhou-chenglong-final}{GitHub Zhou branch}. The submitted package includes the report PDF, raw metric CSV/JSON, selected rendered PNGs, comparison panels, logs, command notes, and configuration snapshots. Negative results are retained rather than removed.
+
+\begin{thebibliography}{9}
+\bibitem{nerf}
+B. Mildenhall, P. P. Srinivasan, M. Tancik, J. T. Barron, R. Ramamoorthi, and R. Ng, ``NeRF: Representing Scenes as Neural Radiance Fields for View Synthesis,'' in \emph{ECCV}, 2020.
+
+\bibitem{3dgs}
+B. Kerbl, G. Kopanas, T. Leimkuehler, and G. Drettakis, ``3D Gaussian Splatting for Real-Time Radiance Field Rendering,'' \emph{ACM Transactions on Graphics}, 2023.
+
+\bibitem{mipsplatting}
+Z. Yu, A. Chen, B. Huang, T. Sattler, and A. Geiger, ``Mip-Splatting: Alias-free 3D Gaussian Splatting,'' in \emph{CVPR}, 2024.
+
+\bibitem{gof}
+Z. Yu et al., ``Gaussian Opacity Fields: Efficient Adaptive Surface Reconstruction in Unbounded Scenes,'' 2024.
+\end{thebibliography}
+
+\end{document}

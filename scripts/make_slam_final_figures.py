@@ -72,12 +72,21 @@ def main():
     parser.add_argument("--output_dir", default="outputs/slam_final")
     parser.add_argument("--figure_dir", default="results/figures")
     parser.add_argument("--size", type=int, default=180)
+    parser.add_argument(
+        "--view_specs",
+        nargs="+",
+        default=["lego:0", "lego:100", "ficus:0", "ficus:100"],
+        help="Scene/view pairs such as chair:50 drums:150.",
+    )
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir)
     figure_dir = Path(args.figure_dir)
     figure_dir.mkdir(parents=True, exist_ok=True)
-    views = [("lego", 0), ("lego", 100), ("ficus", 0), ("ficus", 100)]
+    views = []
+    for spec in args.view_specs:
+        scene, view = spec.split(":", 1)
+        views.append((scene, int(view)))
     for scene, view in views:
         panel = make_panel(output_dir, scene, view, (args.size, args.size))
         out_path = figure_dir / f"{scene}_view_{view:05d}_comparison.png"
