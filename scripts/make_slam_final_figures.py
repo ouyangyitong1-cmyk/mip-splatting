@@ -75,7 +75,7 @@ def main():
     parser.add_argument(
         "--view_specs",
         nargs="+",
-        default=["lego:0", "lego:100", "ficus:0", "ficus:100"],
+        default=["chair:50", "chair:150", "drums:50", "drums:150"],
         help="Scene/view pairs such as chair:50 drums:150.",
     )
     args = parser.parse_args()
