@@ -47,7 +47,7 @@ def main():
     parser.add_argument("--dataset_dir", default="multi-scale", help="Converted NeRF Synthetic data root.")
     parser.add_argument("--output_dir", default="outputs/slam_final", help="Experiment output root.")
     parser.add_argument("--log_dir", default="logs/slam_final", help="Training/render/metric log root.")
-    parser.add_argument("--scenes", nargs="+", default=["lego", "ficus"])
+    parser.add_argument("--scenes", nargs="+", default=["hotdog", "materials"])
     parser.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=list(VARIANTS))
     parser.add_argument("--iterations", type=int, default=30000)
     parser.add_argument("--seed", type=int, default=0)

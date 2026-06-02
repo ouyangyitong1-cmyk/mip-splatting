@@ -67,17 +67,33 @@ def make_panel(output_dir, scene, view, size):
     return panel
 
 
+def parse_view_specs(specs):
+    views = []
+    for spec in specs:
+        if ":" not in spec:
+            raise ValueError(f"Expected SCENE:VIEW, got {spec}")
+        scene, view = spec.split(":", 1)
+        views.append((scene, int(view)))
+    return views
+
+
 def main():
     parser = argparse.ArgumentParser(description="Create fixed-view visual comparisons for the SLAM final report.")
     parser.add_argument("--output_dir", default="outputs/slam_final")
     parser.add_argument("--figure_dir", default="results/figures")
     parser.add_argument("--size", type=int, default=180)
+    parser.add_argument(
+        "--view_specs",
+        nargs="+",
+        default=["hotdog:50", "hotdog:150", "materials:50", "materials:150"],
+        help="Fixed report views, formatted as SCENE:VIEW_INDEX.",
+    )
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir)
     figure_dir = Path(args.figure_dir)
     figure_dir.mkdir(parents=True, exist_ok=True)
-    views = [("lego", 0), ("lego", 100), ("ficus", 0), ("ficus", 100)]
+    views = parse_view_specs(args.view_specs)
     for scene, view in views:
         panel = make_panel(output_dir, scene, view, (args.size, args.size))
         out_path = figure_dir / f"{scene}_view_{view:05d}_comparison.png"
