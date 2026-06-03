@@ -47,10 +47,13 @@ def main():
     parser.add_argument("--dataset_dir", default="multi-scale", help="Converted NeRF Synthetic data root.")
     parser.add_argument("--output_dir", default="outputs/slam_final", help="Experiment output root.")
     parser.add_argument("--log_dir", default="logs/slam_final", help="Training/render/metric log root.")
-    parser.add_argument("--scenes", nargs="+", default=["lego", "ficus"])
+    parser.add_argument("--scenes", nargs="+", default=["mic", "ship"])
     parser.add_argument("--variants", nargs="+", choices=sorted(VARIANTS), default=list(VARIANTS))
     parser.add_argument("--iterations", type=int, default=30000)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--skip_completed", action="store_true", help="Skip runs whose results.json already exists.")
+    parser.add_argument("--memory_safe_scenes", nargs="*", default=[], help="Scenes that need a shorter densification phase.")
+    parser.add_argument("--memory_safe_densify_until_iter", type=int, default=None)
     parser.add_argument("--dry_run", action="store_true")
     args = parser.parse_args()
 
@@ -62,6 +65,9 @@ def main():
         for scene in args.scenes:
             scene_output = Path(args.output_dir) / variant / scene
             scene_source = Path(args.dataset_dir) / scene
+            if args.skip_completed and (scene_output / "results.json").exists():
+                print(f"Skipping completed run: {variant}/{scene}")
+                continue
             common = [
                 "-s",
                 str(scene_source),
@@ -79,7 +85,10 @@ def main():
                 str(args.iterations),
                 "--quiet",
             ]
-            train_cmd = [sys.executable, "train.py", *common, *VARIANTS[variant]]
+            scene_extra = []
+            if args.memory_safe_densify_until_iter is not None and scene in args.memory_safe_scenes:
+                scene_extra = ["--densify_until_iter", str(args.memory_safe_densify_until_iter)]
+            train_cmd = [sys.executable, "train.py", *common, *scene_extra, *VARIANTS[variant]]
             render_cmd = [sys.executable, "render.py", "-m", str(scene_output), "--skip_train", "--iteration", str(args.iterations), "--quiet"]
             metrics_cmd = [sys.executable, "metrics.py", "-m", str(scene_output)]
 

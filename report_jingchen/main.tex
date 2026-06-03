@@ -1,0 +1,358 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{../results/figures_jingchen/}}
+
+\title{Detail Supervision and Filter Stability in a Mip-Splatting Reproduction on Mic and Ship}
+
+\author{\IEEEauthorblockN{Jingchen Zhang}
+\IEEEauthorblockA{Student ID: 2335052625\\
+SLAM Technology Final Project}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Mip-Splatting improves 3D Gaussian Splatting by combining a 3D smoothing filter with a 2D Mip filter, reducing scale-dependent aliasing in explicit Gaussian radiance fields. This project reproduces and stress-tests the official Mip-Splatting pipeline on two NeRF Synthetic objects, \textit{mic} and \textit{ship}, and studies two method-level changes. The first change adds a Sobel-gradient weighted reconstruction loss to test whether high-frequency image regions need stronger supervision. The second change replaces fixed late-stage 3D filter recomputation with a conservative stability gate based on median Gaussian position and scale change. The final matrix contains baseline, edge-only, adaptive-filter-only, and combined variants at 30,000 iterations. The \textit{ship} scene exposed a real reproduction constraint: the first default-densification run failed with CUDA out-of-memory at iteration 12010, so all final \textit{ship} variants use a documented memory-safe densification horizon while retaining the same total iteration count. Results are mixed but informative. Edge-aware loss consistently reduces PSNR and increases Gaussian count, showing that stronger edge supervision can harm density-control dynamics. Adaptive filter gating preserves quality, skips about 41\% of late filter refreshes, and slightly reduces \textit{ship} training time. The conclusion is that Mip-Splatting is already well-regularized for these objects, and that maintenance scheduling is a safer improvement direction than adding local image-space loss terms.
+\end{abstract}
+
+\section{Motivation}
+Novel-view reconstruction has become a core meeting point between computer vision, graphics, and SLAM. A map should not only look sharp from training viewpoints; it should remain stable when rendered from new camera poses and at different image scales. This requirement is especially relevant for robotic systems because a reconstruction may be consumed by visualization, planning, inspection, or downstream perception modules at resolutions different from those used during mapping.
+
+NeRF~\cite{nerf} demonstrated that a continuous radiance field can synthesize high-quality novel views, but training and rendering are expensive. 3D Gaussian Splatting (3DGS)~\cite{kerbl3dgs} changed the engineering tradeoff by optimizing explicit anisotropic Gaussians and rendering them with a differentiable splatting pipeline. Its speed makes it attractive for real systems, yet the explicit representation also creates a scale problem. A cloud of Gaussians optimized at one sampling density can shimmer, over-sharpen, or blur when rendered at another density.
+
+Mip-Splatting~\cite{mipsplatting} targets this weakness directly. It adds a 3D smoothing filter and a 2D Mip filter, making Gaussian footprints more robust under scale changes. This makes it a good final-project target: the paper is recent, the official code is public, and the method is close to SLAM concerns such as map representation, view-dependent rendering, and multi-scale stability.
+
+The project goal is not to claim a new state of the art. Instead, it follows a reproduction-and-ablation research loop. I first reproduce the official pipeline on selected objects, then identify two independent limitations, implement two small changes, and evaluate them with the same scenes, iteration count, and hardware. Negative results are kept because they reveal how this renderer actually behaves.
+
+\section{Technical Background}
+\subsection{From Continuous Fields to Gaussian Maps}
+NeRF represents density and color with a continuous function. It is elegant because any 3D location and view direction can be queried, but each rendered pixel requires many samples along a ray. 3DGS takes the opposite engineering direction. It stores explicit Gaussian primitives with optimized location, covariance, opacity, color, and spherical-harmonic coefficients. Rendering then becomes a sorted splatting problem. This explicit representation is much faster, but it also makes training sensitive to the number, size, and distribution of primitives.
+
+The SLAM connection is direct. A Gaussian map is an explicit geometric and photometric scene representation. If such a map is used for online localization, relocalization, inspection, or interactive visualization, it must remain stable when the camera moves and when render resolution changes. A map that only works for the training scale is less useful in a robot pipeline.
+
+\subsection{Why Mip-Splatting Matters}
+Mip-Splatting addresses aliasing by controlling Gaussian footprints in both 3D and 2D. Its 3D smoothing filter regularizes the primitive support, and its 2D Mip filter handles projected footprint behavior during rasterization. The method therefore does not merely blur the final image. It changes how the Gaussian representation participates in multi-scale rendering.
+
+This distinction matters for the two proposed changes. The edge-aware loss modifies the optimization objective, so it can alter where Gaussians are created and how opacity is distributed. The adaptive filter update modifies when filter support is recomputed, so it changes maintenance cost without directly changing the color loss. The two changes probe different parts of the system: one touches supervision, the other touches state maintenance.
+
+\subsection{Density Control as a Hidden Variable}
+3DGS-style training is not a fixed-parameter optimization. During densification, the number of Gaussians changes. This makes ablation more delicate than in a standard neural network where the parameter count is fixed. A new loss may appear harmless in the equation but can change the density-growth process substantially.
+
+For this reason, the final table reports Gaussian count in addition to PSNR, SSIM, and LPIPS. If a method improves a visual metric by creating many more primitives, the cost must be acknowledged. Conversely, if a method preserves quality with fewer updates or fewer primitives, that is an efficiency signal even if PSNR changes only slightly.
+
+\section{Reproduction Scope}
+\subsection{Selected Objects}
+The final objects are \textit{mic} and \textit{ship} from NeRF Synthetic. The pair was selected to avoid object overlap with other local submissions and to expose different reconstruction stresses. \textit{mic} contains compact geometry, high-contrast openings, and curved metallic-looking parts. \textit{ship} contains a larger spatial footprint, many silhouette changes, and a more memory-sensitive optimization path. These two objects are therefore useful for testing both quality and resource behavior.
+
+The raw object data were converted with the official \texttt{convert\_blender\_data.py} script into the multi-scale format used by Mip-Splatting. Each object contains 400 converted training images and 800 converted test images after multi-scale expansion. The reported metrics are computed on the full multi-scale test split.
+
+\subsection{Environment}
+The experiments were run on Windows with an NVIDIA GeForce RTX 4070 Laptop GPU. The local environment uses Python 3.10, PyTorch 2.6.0 with CUDA 12.4, VS 2022 Build Tools, CMake, Ninja, and locally compiled CUDA extensions for the Gaussian rasterizer and nearest-neighbor code. A smoke test verified CUDA import, extension import, short training, rendering, and metrics before the full matrix was launched.
+
+This environment differs from the oldest official package versions, but the algorithmic training path remains the official Mip-Splatting path unless the new flags are enabled. The environment difference is recorded in the submitted files because build compatibility is part of reproducibility on recent Windows GPUs.
+
+\subsection{Memory-Safe \textit{ship} Protocol}
+A strict reproduction attempt on \textit{ship} using the default densification horizon failed with CUDA out-of-memory at iteration 12010 inside the SSIM computation. The failed training log is included in the artifact package as \texttt{ship\_train\_official\_oom.log}. Hiding this failure would make the reproduction story less truthful.
+
+To complete an apples-to-apples comparison on the available GPU, I kept the total training length at 30,000 iterations but shortened \textit{ship} densification to \texttt{--densify\_until\_iter 8000}. This setting is used for every final \textit{ship} variant, including the baseline row, so the comparisons within \textit{ship} remain controlled. The \textit{mic} rows use the standard densification horizon.
+
+\subsection{What Counts as a Reproduction Here}
+I treat the \textit{mic} baseline as the direct reproduction run because it completes with the standard settings. I treat the \textit{ship} baseline as a memory-safe reproduction row because it preserves the renderer, loss, total iterations, kernel size, and evaluation protocol, but changes the densification horizon. This distinction is important. Without it, the final table would suggest a stricter reproduction than the hardware actually supported.
+
+The final comparison is still meaningful because each \textit{ship} variant uses the same memory-safe horizon. Therefore, the \textit{ship} rows answer a controlled method question: under the feasible local protocol, how do edge supervision and adaptive filter maintenance change quality and efficiency? The answer should not be confused with a claim that the default \textit{ship} run succeeded unchanged.
+
+\section{Implementation Verification}
+Before launching the final matrix, I used several checks to reduce the chance of a silent implementation error. First, I verified that PyTorch reports a CUDA device and that the rasterizer and nearest-neighbor extensions import in the active environment. Second, I ran a short training-and-rendering smoke test to ensure the model can write point clouds, render test images, and compute metrics. Third, I used default flags to confirm that the added code paths are inactive unless explicitly requested.
+
+For the edge loss, I checked that \texttt{edge\_loss\_weight=0} preserves baseline behavior and that enabling the flag increases the reported training cost, as expected from the extra Sobel and quantile operations. For adaptive filtering, I checked that forced refreshes still occur after densification and that skip counts are written into \texttt{train\_stats.json}. The final rows show nonzero skip counts only for adaptive variants, which is consistent with the intended control separation.
+
+The scripts also store command logs, train statistics, render statistics, and metric outputs separately. This matters because a single final PDF is not enough evidence for a reproduction. The submitted package includes raw logs and JSON files so that the reported tables can be traced back to generated artifacts.
+
+\section{Two Limitations}
+\subsection{Uniform Pixel Supervision}
+Mip-Splatting combines anti-aliasing filters with the usual image reconstruction objective. The baseline loss is effective, but it treats high-gradient and low-gradient image regions mostly uniformly apart from the SSIM term. For objects with sharp silhouettes, holes, and small structures, this raises a natural question: are remaining errors caused by insufficient local detail supervision?
+
+This limitation is not simply visual. In Gaussian splatting, image gradients affect density growth, opacity updates, and primitive placement. A boundary-focused loss might encourage better allocation around edges, but it might also over-allocate Gaussians to high-gradient training pixels and harm multi-scale generalization. This uncertainty motivates a controlled edge-loss ablation.
+
+\subsection{Fixed Filter Maintenance}
+The second limitation is computational. The baseline recomputes the 3D filter on a fixed schedule after densification, even when many Gaussian positions and scales have changed only slightly. Fixed maintenance is simple and safe, but it may waste work in late training.
+
+The key constraint is that filter recomputation cannot simply be removed. Mip-Splatting's filters are part of the anti-aliasing mechanism, so stale filters could damage the exact behavior the paper is designed to protect. The improvement must therefore be conservative: force recomputation after topology changes, then skip only when the Gaussian set is measurably stable.
+
+\section{Implemented Changes}
+\subsection{Sobel Edge-Aware Loss}
+The first modification adds \texttt{utils/edge\_loss.py}. It converts the ground-truth image to luminance, applies Sobel filters, computes gradient magnitude, normalizes by a chosen percentile, and clamps the result into a stable weight map. The edge term is:
+\begin{equation}
+    \mathcal{L}_{edge} =
+    \frac{1}{|\Omega|}\sum_{p \in \Omega}
+    w(p)\left|I(p)-\hat{I}(p)\right|.
+\end{equation}
+The final training loss becomes:
+\begin{equation}
+    \mathcal{L} =
+    (1-\lambda)\mathcal{L}_{1}
+    +\lambda(1-\mathrm{SSIM})
+    +\alpha \mathcal{L}_{edge}.
+\end{equation}
+The tested edge variant uses \(\alpha=0.5\), a 500-iteration warmup, and a 0.9 percentile. The warmup prevents the edge term from dominating before coarse geometry and opacity become reasonable. The falsifiable hypothesis is that stronger edge supervision should improve high-gradient reconstruction, ideally increasing PSNR or reducing LPIPS.
+
+\subsection{Stability-Gated Filter Updates}
+The second modification snapshots Gaussian centers and scales whenever the 3D filter is refreshed. After densification, the code compares the current Gaussian state with the snapshot. Let \(x_i\) be a Gaussian center, \(\sigma_i\) its scale vector, and \(s\) the scene extent. I use:
+\begin{equation}
+    \Delta_i =
+    \max\left(
+    \frac{\|x_i-x_i^{old}\|_2}{s},
+    \mathrm{mean}\frac{|\sigma_i-\sigma_i^{old}|}
+    {|\sigma_i^{old}|+\epsilon}
+    \right),
+\end{equation}
+and take the median over Gaussians. If the median change is below 0.01 and no more than 500 iterations have been skipped, the filter refresh is skipped. Densification and pruning always force a refresh.
+
+This policy is intentionally conservative. It aims to preserve the anti-aliasing behavior while reducing redundant work late in training. The tested hypothesis is that adaptive maintenance should reduce filter refresh count and training time while keeping PSNR within 0.1 dB of baseline.
+
+\section{Experiment Protocol}
+The final matrix contains four variants: baseline, edge-only, adaptive-filter-only, and combined. All runs use 30,000 iterations, white background, kernel size 0.1, the same converted data, and the same random seed. The output directory is \texttt{outputs/slam\_final\_jingchen}; logs are stored under \texttt{logs/slam\_final\_jingchen}. Quality metrics are PSNR, SSIM, and LPIPS. Efficiency metrics are training minutes, peak allocated GPU memory, test render FPS, final Gaussian count, filter update count, and filter skip count.
+
+The report uses the generated CSV and JSON files directly. Visual comparisons are generated from fixed test views chosen before interpreting results: two views for \textit{mic} and two views for \textit{ship}. The same views are used for all variants.
+
+\subsection{Metric Interpretation}
+PSNR is useful for average pixel fidelity, but it can hide structured local errors. SSIM is more sensitive to local structure, but it is still a full-image score. LPIPS gives a learned perceptual distance and is often more aligned with visible differences, although it is not designed specifically for Gaussian maps. I therefore interpret the three quality metrics together. A method that improves only one metric by a tiny amount is treated as neutral rather than a clear win.
+
+Training time is measured inside \texttt{train.py}, so it includes optimization, densification, filter refreshes, and the added loss computation where applicable. It does not include rendering or metric evaluation. Render FPS is measured separately on the full multi-scale test split. Peak VRAM is PyTorch peak allocated memory, not total system-reported GPU memory. This means it is a consistent within-script number, but it may not include every driver-level allocation.
+
+Gaussian count is a particularly important diagnostic. If an added loss increases Gaussian count, it may increase memory pressure and training cost even if render FPS later looks acceptable. Filter updates and skips are also direct diagnostics for the adaptive method: without those counters, a runtime comparison would not reveal whether the gate actually changed behavior.
+
+\subsection{Command-Level Reproducibility}
+The final matrix was launched with a single driver script rather than eight hand-written commands. The driver records each exact train, render, and metric command into separate log files. It also supports \texttt{--skip\_completed}, which allowed recovery after the initial \textit{ship} OOM without overwriting completed \textit{mic} results. The memory-safe settings are applied only to scenes listed in \texttt{--memory\_safe\_scenes}, so the \textit{mic} protocol remains unchanged.
+
+This command-level organization reduces two common reproduction mistakes: accidentally changing a flag between variants, and accidentally evaluating a different iteration from the one that was saved. Every row in the final table is rendered and measured at iteration 30000.
+
+\section{Quantitative Results}
+\subsection{Full Matrix}
+Table~\ref{tab:main} shows the complete result matrix. The baseline is strong on \textit{mic}, reaching 31.729 dB PSNR and LPIPS 0.0150. The memory-safe \textit{ship} baseline reaches 29.910 dB PSNR and LPIPS 0.0672. These baseline rows define the comparison reference for this report.
+
+\begin{table*}[t]
+\centering
+\caption{Full experiment matrix. Time is training minutes; VRAM is peak allocated memory in MB. The \textit{ship} rows use the documented memory-safe densification horizon.}
+\label{tab:main}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Scene & Variant & PSNR & SSIM & LPIPS & Time & VRAM & FPS & Gaussians & Skips \\
+\midrule
+\multirow{4}{*}{mic}
+& Baseline & 31.729 & 0.9862 & 0.0150 & 17.41 & 3660 & 20.52 & 414154 & 0 \\
+& Edge loss & 31.631 & 0.9858 & 0.0158 & 101.24 & 3947 & 21.48 & 583884 & 0 \\
+& Adaptive filter & 31.739 & 0.9863 & 0.0149 & 17.30 & 3649 & 20.85 & 407422 & 119 \\
+& Combined & 31.571 & 0.9856 & 0.0158 & 77.09 & 3934 & 21.85 & 578750 & 119 \\
+\midrule
+\multirow{4}{*}{ship}
+& Baseline & 29.910 & 0.9220 & 0.0672 & 120.97 & 3572 & 8.95 & 353936 & 0 \\
+& Edge loss & 29.768 & 0.9198 & 0.0689 & 202.42 & 3722 & 10.82 & 432339 & 0 \\
+& Adaptive filter & 29.921 & 0.9218 & 0.0673 & 116.56 & 3573 & 11.46 & 353865 & 121 \\
+& Combined & 29.708 & 0.9194 & 0.0691 & 157.91 & 3721 & 11.16 & 431591 & 124 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The edge-aware loss is a clear negative result. On \textit{mic}, PSNR decreases by 0.098 dB and LPIPS worsens from 0.0150 to 0.0158. On \textit{ship}, PSNR decreases by 0.142 dB and LPIPS worsens from 0.0672 to 0.0689. It also increases final Gaussian count substantially. This indicates that edge weighting changed the optimization dynamics but did not improve test reconstruction.
+
+The adaptive filter is the safer modification. On \textit{mic}, PSNR improves by 0.010 dB and LPIPS improves slightly. On \textit{ship}, PSNR improves by 0.011 dB while LPIPS changes only slightly in the worse direction. The important efficiency result is that filter refreshes drop from 292 to 173 on \textit{mic} and from 292 to 171 on \textit{ship}. Training time is almost unchanged on \textit{mic} and improves from 120.97 to 116.56 minutes on \textit{ship}. This does not reach the predeclared 12\% speed target, but it does show that many refreshes were unnecessary under the quality metrics.
+
+\begin{table}[t]
+\centering
+\caption{Filter maintenance statistics. Adaptive variants reduce refresh count while preserving forced refreshes after topology changes.}
+\label{tab:filters}
+\begin{tabular}{llrr}
+\toprule
+Scene & Variant & Updates & Skips \\
+\midrule
+mic & Baseline & 292 & 0 \\
+mic & Adaptive & 173 & 119 \\
+mic & Combined & 173 & 119 \\
+\midrule
+ship & Baseline & 292 & 0 \\
+ship & Adaptive & 171 & 121 \\
+ship & Combined & 168 & 124 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:filters} isolates the filter-maintenance behavior. The update reduction is large even when wall-clock training time changes only modestly. This gap tells us that filter refreshes are not the only major cost. On edge variants, the Sobel weighting and percentile computation dominate more of the runtime. On adaptive-only variants, the saved filter work is partly masked by the rest of the training loop.
+
+\subsection{Delta View}
+Table~\ref{tab:delta} presents changes relative to the baseline. The combined variant confirms that edge loss dominates the interaction: combining both changes does not rescue the edge loss. It reduces filter updates, but the quality still follows the negative edge-only trend.
+
+\begin{table}[t]
+\centering
+\caption{Changes relative to the corresponding baseline. Negative LPIPS is better; negative time is faster.}
+\label{tab:delta}
+\begin{tabular}{llrrrr}
+\toprule
+Scene & Variant & \(\Delta\)PSNR & \(\Delta\)LPIPS & \(\Delta\)Time & \(\Delta\)Gauss. \\
+\midrule
+mic & Edge & -0.098 & +0.0008 & +83.83 & +169730 \\
+mic & Adaptive & +0.010 & -0.0002 & -0.11 & -6732 \\
+mic & Combined & -0.158 & +0.0008 & +59.68 & +164596 \\
+\midrule
+ship & Edge & -0.142 & +0.0017 & +81.45 & +78403 \\
+ship & Adaptive & +0.011 & +0.0002 & -4.40 & -71 \\
+ship & Combined & -0.202 & +0.0019 & +36.94 & +77655 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The table also explains why a single metric would be misleading. For example, the edge variant can have acceptable render FPS after training, but its training cost and Gaussian growth are poor. Adaptive filtering has only small quality changes, but it provides a cleaner maintenance profile and lower refresh count. For a SLAM-style system where repeated mapping runs matter, predictable maintenance costs can be as important as tiny PSNR differences.
+
+\subsection{Scene-Level Observations}
+The two objects expose different bottlenecks. \textit{mic} trains quickly under the baseline but becomes surprisingly slow with edge supervision. Its final Gaussian count also grows from 414154 to 583884 under the edge-only variant. This suggests that the edge term is not just a small local correction; it changes density behavior enough to create a much heavier representation.
+
+\textit{ship} is dominated by resource pressure. Even after the memory-safe densification adjustment, the baseline takes about 121 minutes. The adaptive-only variant is the only method that improves PSNR and reduces training time on this object. The improvement is small, but it is aligned with the design goal: do less maintenance work without harming the reconstruction. The edge and combined variants both worsen quality, confirming that the edge term is not helpful for this larger object either.
+
+\subsection{Hypothesis Outcomes}
+The edge-loss hypothesis is rejected. The expected improvement was better high-gradient reconstruction, but both quality and efficiency move in the wrong direction. A weaker statement is possible: the edge term may still change local appearance in some views. However, that is not enough for this project because the multi-scale metrics and resource statistics do not support it.
+
+The adaptive-filter hypothesis is partially supported. The quality-preservation part succeeds: PSNR changes are within 0.012 dB and SSIM/LPIPS remain close. The refresh-reduction part also succeeds. The training-time target is only partially met: \textit{ship} improves by about 3.6\%, not 12\%, and \textit{mic} is essentially unchanged. Therefore, the method is promising but not a major speedup in its current conservative form.
+
+\section{Qualitative Results}
+Figures~\ref{fig:mic50}--\ref{fig:ship150} show fixed-view visual comparisons. Each row contains ground truth, baseline, edge-only, adaptive-only, combined, and error maps for baseline and adaptive filtering. The images support the quantitative interpretation: adaptive filtering is visually close to baseline, while edge loss does not visibly remove the dominant high-frequency errors.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{mic_view_00050_comparison.png}
+\caption{\textit{mic} view 00050. Adaptive filtering remains visually close to the baseline, while edge weighting does not produce a clear boundary improvement.}
+\label{fig:mic50}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{mic_view_00150_comparison.png}
+\caption{\textit{mic} view 00150. The main errors are small and structured; the edge term does not reduce them under the multi-scale metric.}
+\label{fig:mic150}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{ship_view_00050_comparison.png}
+\caption{\textit{ship} view 00050. The memory-safe baseline is stable; adaptive filtering keeps similar quality after skipping many refreshes.}
+\label{fig:ship50}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{ship_view_00150_comparison.png}
+\caption{\textit{ship} view 00150. Edge and combined variants follow the negative trend seen in the metrics.}
+\label{fig:ship150}
+\end{figure*}
+
+\section{Discussion}
+\subsection{Why Edge Loss Failed}
+The edge-loss result is useful because it falsifies a plausible hypothesis. The original idea was that Sobel weighting would emphasize thin structures and high-contrast boundaries. Instead, it increased Gaussian count by about 170k on \textit{mic} and 78k on \textit{ship}, while reducing quality. The likely reason is that edge weighting interacts with densification. A high-gradient pixel does not merely receive more color correction; it can also encourage more primitives and opacity changes near that region. Those extra primitives may fit training edges without improving the multi-scale test set.
+
+The result also suggests that Mip-Splatting's original objective and filters already balance detail and smoothness well for these objects. Adding a local image-space prior is not automatically beneficial when the representation itself is being densified and filtered.
+
+\subsection{What Adaptive Filtering Shows}
+Adaptive filter updates are more promising because they change maintenance scheduling rather than the main reconstruction target. The quality deltas are within 0.012 dB PSNR on both objects, while refresh counts drop by about 41\%. The time improvement is modest because filter recomputation is only one part of the full training loop, but \textit{ship} still benefits by 4.40 minutes.
+
+The conservative gate also behaves safely: it never removes forced refreshes after densification or pruning, and it uses a maximum skip window to avoid stale filters. A more aggressive threshold could reduce runtime further, but this report keeps the threshold fixed to avoid tuning after seeing the numbers.
+
+\subsection{Reproducibility Lessons}
+The \textit{ship} out-of-memory failure is an important practical lesson. A method can be reproducible in principle but still require resource-aware protocol notes on a specific GPU. The final report therefore separates two claims. First, the \textit{mic} run is a direct baseline reproduction under the standard settings. Second, the \textit{ship} comparisons are valid within a memory-safe protocol, but should not be advertised as a strict default-densification reproduction. This distinction is important for honest experimental reporting.
+
+\subsection{Why the Negative Result Still Helps}
+It is tempting in a final project to emphasize only the adaptive-filter row because it is the more positive result. I do not do that here. The edge-loss failure is equally important because it rules out a simple idea that initially seemed plausible. Boundary and high-frequency errors are visible in many neural rendering systems, so edge-aware losses are a natural first response. The experiments show that, in this filtered Gaussian setting, the response can be counterproductive.
+
+This kind of negative result is useful for future work. If edge information is revisited, it should probably be decoupled from densification or applied through a schedule that is aware of primitive growth. Another possibility is to use edge information only for evaluation or view selection, rather than as a direct loss term. The current experiment narrows the design space.
+
+\section{Submitted Artifacts}
+The submitted package is organized so that the PDF is not the only source of truth. It contains the final report PDF and source, the branch README, the aggregated CSV/JSON metrics, comparison figures, command logs, the preserved \textit{ship} OOM log, and selected config/stat files from every run. It also contains source snapshots for the changed files. These artifacts make it possible to check the final table without re-running the entire matrix.
+
+The GitHub branch records the code changes separately from generated experiment outputs. The ZIP package records the large local artifacts that should not all be committed. This split is deliberate: the repository branch documents the implementation and scripts, while the package documents the actual experimental evidence.
+
+I also scanned the report and package-specific files to ensure that the selected objects remain unique to this submission. Only \textit{mic} and \textit{ship} are used in the report, figures, metrics, and command descriptions.
+
+\subsection{Claim-to-Evidence Mapping}
+Table~\ref{tab:evidence} maps the main claims in this report to files in the submission. This is included to make the project auditable. A reader should be able to inspect the ZIP and verify that the paper's statements are not only prose.
+
+\begin{table*}[t]
+\centering
+\caption{Traceability between report claims and submitted evidence.}
+\label{tab:evidence}
+\scriptsize
+\begin{tabular}{p{0.22\textwidth}p{0.31\textwidth}p{0.35\textwidth}}
+\toprule
+Claim & Evidence type & Submitted files \\
+\midrule
+All eight final runs completed & Per-run metric JSON plus aggregated table & outputs/.../results.json; results/jingchen\_metrics.csv; results/jingchen\_metrics.json \\
+Edge loss is negative on both objects & PSNR/SSIM/LPIPS deltas and training statistics & results/jingchen\_metrics.csv; edge train\_stats.json files \\
+Adaptive filter reduces refreshes & Update and skip counters & adaptive\_filter train\_stats.json files; results/jingchen\_metrics.csv \\
+\textit{ship} default densification failed & Preserved failure log & logs/.../ship\_train\_official\_oom.log \\
+Visual comparisons use fixed views & Rendered panels & results/figures\_jingchen fixed-view PNG panels \\
+Code keeps baseline flags optional & Source files and driver script & train.py; utils/edge\_loss.py; run\_slam\_final\_experiments.py \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+This mapping also protects against a common reporting failure: presenting only the best-looking row. The same CSV file contains baseline, edge-only, adaptive-only, and combined results. The same log directory contains the successful and failed runs. The same figure directory contains fixed views rather than hand-picked replacements after reading the metrics.
+
+\subsection{Run-Time Narrative}
+The wall-clock behavior of the final matrix is itself informative. The direct \textit{mic} baseline took 17.41 minutes, while the memory-safe \textit{ship} baseline took 120.97 minutes. This large gap explains why resource-aware reporting is necessary. Even within one benchmark family, object geometry and densification behavior can change feasibility.
+
+The edge-only runs show that a small mathematical addition can be operationally large. Edge-only \textit{mic} took 101.24 minutes, nearly six times the baseline. Edge-only \textit{ship} took 202.42 minutes. These costs came with worse quality, so the method is not merely inefficient but experimentally unattractive.
+
+Adaptive-only behavior is different. It does not change the main loss, and it reduces maintenance work without creating many extra Gaussians. The final \textit{ship} adaptive run is 4.40 minutes faster than the memory-safe baseline and has slightly higher PSNR. This is a modest but coherent result: the method changes the intended subsystem and the counters confirm that the subsystem changed.
+
+\subsection{Why the Package Contains Logs}
+Training logs are bulky and not pleasant to read, but they are essential evidence for this project. The \textit{ship} OOM happened before the final protocol was chosen. Including that log demonstrates that the memory-safe setting was a response to an observed failure, not a hidden tuning choice. The final logs also show the exact commands used by the driver script, which helps verify that all variants share the same iteration count and evaluation step.
+
+\section{Failure Modes and Future Work}
+\subsection{Making Edge Information Safer}
+The simplest edge-aware loss failed, but edge information itself should not be dismissed completely. The failure suggests that the way edge information entered the training loop was too direct. It affected every post-warmup step and therefore interacted with primitive growth. A safer design would separate edge awareness from densification. For example, edge weights could be applied only after densification ends, or they could be used to choose diagnostic views rather than to change the main loss. Another option is to cap the contribution of edge pixels per image so that a few high-gradient regions cannot dominate the gradient field.
+
+The Sobel percentile operation is also expensive. In the final runs, edge-only \textit{mic} training took 101.24 minutes compared with 17.41 minutes for the baseline. This large slowdown is not acceptable for a practical reconstruction system. Future work should replace the exact per-step quantile with a cheaper normalization, a cached edge map, or a precomputed pyramid. Since the ground-truth images are fixed, the current implementation is simple but not computationally ideal.
+
+\subsection{Improving Adaptive Maintenance}
+The adaptive filter rule is deliberately conservative. It uses median movement and scale change, a fixed threshold, and a maximum skip window. The good news is that it preserves quality. The limitation is that it does not produce the target 12\% speedup. A stronger version could use a percentile rather than a median, because a small group of unstable Gaussians may matter more than the median primitive. Another version could adapt the threshold during training: stricter immediately after densification, looser near convergence.
+
+The current method also treats all cameras equally when deciding whether a filter is stale. In a SLAM setting, a map may be used more often from some viewpoints than others. A future view-aware policy could recompute filters when the changed Gaussians are visible in important camera regions, and skip when changes occur in low-impact areas. That would connect the maintenance policy more directly to rendering error.
+
+\subsection{Toward a Larger Evaluation}
+The final matrix is intentionally small enough to run on the local GPU, but it could be extended in two directions. The first is scene breadth: more objects would reveal whether adaptive filtering is consistently safe. The second is seed breadth: multiple random seeds would separate true method behavior from optimizer noise. These extensions are straightforward because the driver script already accepts arbitrary scene and variant lists.
+
+If more compute were available, I would also test intermediate \textit{ship} densification horizons. The current memory-safe value of 8000 is justified by the failed default run, but a horizon between 8000 and the default may offer a better balance between quality and memory. That test would make the resource story more complete.
+
+\section{Limitations}
+This project uses two objects rather than the full NeRF Synthetic set. That choice was made to keep the final matrix feasible on the local machine while avoiding object overlap with other submissions. The results therefore support conclusions for the selected objects, not universal claims about all synthetic scenes.
+
+The edge-loss hyperparameters were fixed before the final matrix. A smaller edge weight, lower percentile, cheaper approximate percentile, or schedule tied to densification might behave better. Similarly, adaptive filtering could be improved with a percentile-based geometry delta, per-object thresholds, or a learned update policy. I did not tune these after observing results because that would weaken the ablation.
+
+The \textit{ship} memory-safe densification horizon is another limitation. It made the comparison possible and controlled across variants, but it is not identical to the default protocol. The failed default log is included so that readers can see why the deviation was necessary.
+
+\section{Conclusion}
+This project reproduced and extended Mip-Splatting on \textit{mic} and \textit{ship} with two independent method-level modifications. The edge-aware reconstruction loss did not improve either object; it increased Gaussian count, memory use, and training time while slightly reducing PSNR and LPIPS. The adaptive 3D filter update rule preserved quality, reduced filter refreshes by about 41\%, and slightly reduced \textit{ship} training time. The combined variant confirmed that the negative edge loss dominates when both modifications are enabled.
+
+The main takeaway is that local detail supervision is not automatically helpful in a filtered Gaussian radiance field, while conservative adaptive maintenance is a credible direction for efficiency. The submitted package includes the code changes, exact commands, logs, metrics, figures, and the \textit{ship} out-of-memory log so that the results can be inspected rather than only trusted.
+
+\begin{thebibliography}{9}
+\bibitem{nerf}
+B. Mildenhall, P. P. Srinivasan, M. Tancik, J. T. Barron, R. Ramamoorthi, and R. Ng, ``NeRF: Representing scenes as neural radiance fields for view synthesis,'' in \emph{ECCV}, 2020.
+
+\bibitem{kerbl3dgs}
+B. Kerbl, G. Kopanas, T. Leimkuehler, and G. Drettakis, ``3D Gaussian Splatting for real-time radiance field rendering,'' \emph{ACM Transactions on Graphics}, 2023.
+
+\bibitem{mipsplatting}
+Z. Yu, A. Chen, B. Huang, T. Sattler, and A. Geiger, ``Mip-Splatting: Alias-free 3D Gaussian Splatting,'' in \emph{Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)}, 2024, pp. 19447--19456.
+
+\bibitem{gof}
+Z. Yu, T. Sattler, and A. Geiger, ``Gaussian Opacity Fields: Efficient high-quality compact surface reconstruction in unbounded scenes,'' \emph{arXiv:2404.10772}, 2024.
+\end{thebibliography}
+
+\end{document}
