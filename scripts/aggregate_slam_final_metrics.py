@@ -57,13 +57,13 @@ def collect_rows(output_dir, variants, scenes, seed):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Aggregate SLAM final metrics into CSV and JSON.")
-    parser.add_argument("--output_dir", default="outputs/slam_final")
-    parser.add_argument("--scenes", nargs="+", default=["lego", "ficus"])
+    parser = argparse.ArgumentParser(description="Aggregate Boyang Zhang's SLAM final metrics.")
+    parser.add_argument("--output_dir", default="outputs/slam_final_boyang")
+    parser.add_argument("--scenes", nargs="+", default=["bonsai", "counter"])
     parser.add_argument("--variants", nargs="+", default=["baseline", "edge", "adaptive_filter", "combined"])
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--csv_path", default="results/slam_final_metrics.csv")
-    parser.add_argument("--json_path", default="results/slam_final_metrics.json")
+    parser.add_argument("--csv_path", default="results/boyang_metrics.csv")
+    parser.add_argument("--json_path", default="results/boyang_metrics.json")
     args = parser.parse_args()
 
     rows = collect_rows(Path(args.output_dir), args.variants, args.scenes, args.seed)

@@ -1,0 +1,375 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\title{Real-Scene Reproduction and Controlled Improvement of Mip-Splatting on Mip-NeRF 360}
+
+\author{\IEEEauthorblockN{Boyang Zhang}
+\IEEEauthorblockA{Student ID: 2335051429\\
+SLAM Technology Final Project}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Mip-Splatting improves 3D Gaussian Splatting by adding scale-aware 3D and 2D filters for alias-free view synthesis. This project reproduces and modifies the official Mip-Splatting codebase on two Mip-NeRF 360 real scenes, \textit{bonsai} and \textit{counter}, rather than using the earlier synthetic-object setting. The real-scene choice makes the test harder because camera poses come from COLMAP, images have natural exposure and texture variation, and the model must use unbounded captured geometry. I evaluate two method-level changes: a Sobel edge-aware reconstruction loss and an adaptive 3D filter update gate. Because the full 30k official run is too slow for the available laptop deadline, all reported results use a consistent resource-safe protocol of 2,000 iterations, resolution factor 2, CPU image storage, and a reduced densification phase ending at iteration 1,000. The baseline reaches 27.549 dB PSNR on \textit{bonsai} and 25.218 dB on \textit{counter}. The edge-aware loss improves PSNR by 0.108 dB and 0.055 dB, respectively, but increases Gaussian count and gives mixed LPIPS behavior. The adaptive filter preserves quality but never skips a refresh under the chosen threshold, so the efficiency hypothesis is falsified in this protocol. The combined variant follows the edge-loss trend. The project therefore provides a truthful reproduction and ablation package: one change is mildly useful for pixel fidelity, while the other is safe but inactive under the tested real-scene budget.
+\end{abstract}
+
+\section{Introduction}
+Recent view-synthesis work has moved from dense neural field sampling toward explicit Gaussian scene forms. 3D Gaussian Splatting (3DGS) optimizes many anisotropic Gaussians and renders them with a fast rasterizer, making high-quality view synthesis much more practical than classic neural field sampling. The gain in speed, however, comes with scale sensitivity. A set of Gaussians that looks sharp from one viewpoint or one image size can flicker, blur, or alias when rendered under a different projected footprint.
+
+Mip-Splatting addresses this by adding a 3D smoothing filter and a 2D Mip filter. The method is a strong SLAM final-project target because it joins several themes from mapping and vision: camera pose use, scene reconstruction, differentiable rendering, anti-aliasing, and resource tradeoffs. In a robotic or mapping setting, a reconstructed scene should remain useful across camera range and render scale. A map that is only clean at one size is less useful as a reusable scene record.
+
+The goal here is not to claim a new state of the art. Instead, the goal is to perform a controlled reproduction and improvement study. I use the official Mip-Splatting repository, keep the core renderer intact, and add two optional flags that target two independent limitations:
+\begin{itemize}
+    \item Edge-aware reconstruction loss, which gives extra weight to image regions with high ground-truth Sobel response.
+    \item Adaptive 3D filter update, which can skip late filter refreshes if Gaussian centers and scales have changed little.
+\end{itemize}
+Both changes are tested as ablations: baseline, edge-only, adaptive-only, and combined. The chosen scenes, \textit{bonsai} and \textit{counter}, are from Mip-NeRF 360 and are not reused from previous project scene choices. This keeps the visual content distinct and also moves the test from isolated synthetic objects to cluttered real captures.
+
+\section{Why Mip-NeRF 360 Is Harder}
+The Mip-NeRF 360 dataset is a harder reproduction target than a clean synthetic object set for several reasons. First, camera poses are generated from a real capture process and COLMAP reconstruction. Pose noise, unbounded background, and scene depth variation all affect training. Second, the images are photographs with real exposure, surface texture, reflections, and clutter. Third, the scenes are not centered transparent-background objects; they contain tabletops, plants, shelves, walls, and many small details at different depths.
+
+\textit{Bonsai} contains thin leaves, small branches, a pot, background structure, and many high-frequency edges. It is a natural target for testing whether edge-aware supervision can recover local detail. \textit{Counter} contains kitchen-like surfaces, object boundaries, repeated texture, and a larger planar layout. It is useful for testing whether a method behaves consistently in a wider indoor capture. Together, the two scenes stress both fine detail and broader captured geometry.
+
+The real-scene setting also changes resource behavior. At resolution factor 2, the images are still large, and storing all training images directly on the GPU is wasteful on an 8GB laptop GPU. A smoke test with CUDA image storage reached over 6GB peak allocation before serious densification. For the final matrix, I therefore use CPU image storage for all variants. This slows per-iteration data transfer but makes the protocol stable and fair.
+
+\section{Baseline Reproduction Setup}
+\subsection{Repository and Environment}
+The base code is the official Mip-Splatting repository. The branch for this submission is:
+\begin{center}
+\url{https://github.com/ouyangyitong1-cmyk/mip-splatting/tree/zhang-boyang-final}
+\end{center}
+The environment uses Python in the local \texttt{mip\_splatting\_win} conda environment, PyTorch with CUDA support, and the compiled Gaussian rasterization and KNN extensions. The GPU is an NVIDIA GeForce RTX 4070 Laptop GPU. The final scripts log training time, peak allocated VRAM, render FPS, Gaussian count, and filter update statistics in addition to PSNR, SSIM, and LPIPS.
+
+\subsection{Data Preparation}
+The official Mip-NeRF 360 archive was downloaded from the Mip-NeRF 360 project site. Only \textit{bonsai} and \textit{counter} were extracted into \texttt{360\_v2}. The final scene checks are:
+\begin{itemize}
+    \item \textit{bonsai}: 292 images and COLMAP files \texttt{cameras.bin}, \texttt{images.bin}, and \texttt{points3D.bin}.
+    \item \textit{counter}: 240 images and the same COLMAP file set.
+\end{itemize}
+The Mip-Splatting scene reader uses \texttt{--eval}, giving a held-out test view every eighth camera. This produces 37 test views for \textit{bonsai} and 30 test views for \textit{counter}.
+
+\subsection{Resource-Safe Protocol}
+The official single-scale script uses 30,000 iterations for Mip-NeRF 360. On the available laptop and deadline path, this was not practical for eight runs. A 500-iteration smoke test already required a full train-render-metric path of about five minutes, and a 1,000-iteration CPU-storage smoke test took about 6.6 minutes. Extrapolating that to the full eight-run 30k matrix would not fit the project window.
+
+I therefore use a reduced but consistent protocol:
+\begin{itemize}
+    \item \texttt{--iterations 2000}
+    \item \texttt{--densify\_until\_iter 1000}
+    \item \texttt{-r 2}
+    \item \texttt{--kernel\_size 0.1}
+    \item \texttt{--data\_device cpu}
+    \item render with \texttt{--data\_device cpu}
+\end{itemize}
+This is not presented as an official leaderboard reproduction. It is a controlled within-project comparison. The densification end is reduced together with the iteration count so that the adaptive filter has a real late phase to test after densification.
+
+\section{Identified Limitations}
+\subsection{Limitation 1: Detail Supervision in Real Captures}
+Mip-Splatting's baseline objective uses a weighted blend of L1 and SSIM. This works well on average image fidelity, but real scenes contain many local edges that are not evenly distributed. Thin leaves, pot boundaries, countertop edges, and small background structures occupy limited pixels yet can dominate perceived quality. A uniform image loss may underweight these details when large smooth regions also contribute to the same objective.
+
+This limitation is not simply a visual complaint. In Gaussian training, image gradients affect color, opacity, position, scale, and the number of primitives after densification. A loss that gives more signal around high-gradient pixels may improve detail, but it may also create more Gaussians without better held-out quality. This makes the edge-loss idea a testable hypothesis rather than an obvious win.
+
+\subsection{Limitation 2: Fixed Filter Upkeep}
+The baseline refreshes the 3D filter at fixed intervals after densification. In a long official run, this can become redundant if Gaussian positions and scales barely move. A more efficient rule would refresh the filter only when the scene form has changed enough to justify the cost.
+
+The limitation is independent from edge supervision. Edge loss changes the reconstruction objective. Filter gating changes maintenance of the anti-aliasing state. A useful gate should always refresh after topology changes such as densification, but become more selective once the Gaussian set is stable.
+
+\section{Proposed Changes}
+\subsection{Edge-Aware Reconstruction Loss}
+The file \texttt{utils/edge\_loss.py} converts the ground truth image to luminance and applies Sobel filters. The gradient magnitude is normalized by a percentile cutoff and clipped to \([0,1]\). This weight map is then used in an extra L1 term:
+\begin{equation}
+    L_{edge} = \frac{1}{|\Omega|}\sum_{p \in \Omega} w(p)|I(p)-\hat{I}(p)|.
+\end{equation}
+The full loss is:
+\begin{equation}
+    L = (1-\lambda)L_1 + \lambda(1-\mathrm{SSIM}) + \alpha L_{edge}.
+\end{equation}
+The final edge setting is \(\alpha=0.5\), warmup 500 iterations, and percentile 0.9. The warmup avoids pushing high-frequency detail before a rough scene form exists.
+
+The hypothesis is that edge weighting should improve high-gradient details and raise PSNR or reduce LPIPS. A secondary risk is increased Gaussian count, since edge pixels may drive extra densification.
+
+\subsection{Adaptive 3D Filter Update}
+The adaptive rule stores a snapshot of Gaussian centers and scales after a filter refresh. Later, the code computes a median change score:
+\begin{equation}
+    \Delta = \mathrm{median}_i \max
+    \left(
+    \frac{\|x_i - x_i^{old}\|_2}{s_{scene}},
+    \frac{\|\sigma_i-\sigma_i^{old}\|_1/3}{|\sigma_i^{old}|+\epsilon}
+    \right).
+\end{equation}
+If \(\Delta\) is below \texttt{filter\_delta\_threshold=0.01} and fewer than \texttt{filter\_max\_skip=500} iterations have passed, the refresh can be skipped. Densification still forces a refresh. The goal is to preserve quality while reducing redundant filter upkeep.
+
+\section{Implementation Audit}
+\subsection{Command-Line Isolation}
+All new behavior is behind command-line flags. The baseline command does not pass any edge or adaptive option. This matters because a reproduction project should not silently alter the reference path. In the code, the edge term is only added when \texttt{edge\_loss\_weight > 0}. The adaptive path is only used when \texttt{adaptive\_filter\_update} is true. Otherwise, the original fixed refresh rule is used.
+
+The experiment driver was also adjusted for the real-scene setup. The prior driver assumed a white background and a synthetic data root. The Boyang driver defaults to \texttt{360\_v2}, removes the white-background flag, uses resolution factor 2, and renders with CPU image storage. It also accepts \texttt{--port}. This was needed because the default network GUI port was blocked by the local Windows setup. Using port 0 asks the operating system for a free port and does not change the renderer or loss.
+
+\subsection{Recorded Statistics}
+The training script writes \texttt{train\_stats.json} at the end of each run. This file records iteration count, train minutes, peak VRAM, final Gaussian count, edge settings, adaptive settings, filter updates, and filter skips. The render script writes \texttt{test\_render\_stats.json}, including number of test views, render seconds, and FPS. The metric script writes \texttt{results.json} and \texttt{per\_view.json}. The aggregation script then combines these files into one CSV and one JSON file.
+
+This design reduces manual error. If a value appears in the table, it can be traced to a generated file. It also makes negative results visible. For example, all adaptive rows record zero skips; this value cannot be hidden behind a positive phrase such as ``adaptive behavior was enabled.'' Enabled and effective are different claims, and the JSON statistics make that distinction clear.
+
+\subsection{Smoke Tests}
+Before the final matrix, I ran two smoke checks. The first used CUDA image storage for 500 iterations on \textit{bonsai}. It completed training, rendering, and metric evaluation, but peak VRAM was 6146 MB before any long densification budget. The second used CPU image storage for 1,000 iterations and a shortened densification phase. It completed with peak VRAM below 1 GB and produced a valid render and metric file. This justified the final CPU-storage protocol.
+
+\begin{table}[t]
+\centering
+\caption{Smoke checks before the final matrix.}
+\label{tab:smoke}
+\begin{tabular}{lrrrr}
+\toprule
+Check & Iter. & Train min & VRAM & PSNR \\
+\midrule
+CUDA image store & 500 & 2.20 & 6146 & 23.263 \\
+CPU image store & 1000 & 3.92 & 844 & 25.630 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The smoke checks also revealed that rendering and LPIPS evaluation are not free. The 500-iteration run needed about 52 seconds just to render the held-out \textit{bonsai} views. For the final eight-run matrix, this render and evaluation cost is repeated for every variant and scene. This is one reason the project uses a reduced training budget but still keeps the full held-out split for each selected scene.
+
+\section{Experiments}
+\subsection{Matrix}
+The matrix contains two scenes and four variants:
+\begin{enumerate}
+    \item Baseline: no new flags.
+    \item Edge: only edge-aware loss.
+    \item Adaptive filter: only adaptive refresh gate.
+    \item Combined: both changes.
+\end{enumerate}
+All runs use the same resolution factor, iteration count, densification budget, scene split, and local hardware.
+
+\subsection{Main Results}
+Table~\ref{tab:main} reports the final results. All values are read from generated JSON and CSV files.
+
+\begin{table*}[t]
+\centering
+\caption{Final Mip-NeRF 360 results under the reduced 2,000-iteration protocol.}
+\label{tab:main}
+\begin{tabular}{llrrrrrrrr}
+\toprule
+Scene & Variant & PSNR & SSIM & LPIPS & Time & VRAM & FPS & Gaussians & Skips \\
+\midrule
+\multirow{4}{*}{bonsai}
+& Baseline & 27.549 & 0.8936 & 0.2582 & 5.73 & 1033 & 0.682 & 355073 & 0 \\
+& Edge & 27.658 & 0.8935 & 0.2582 & 6.08 & 1059 & 0.694 & 373622 & 0 \\
+& Adaptive & 27.583 & 0.8940 & 0.2573 & 5.64 & 1029 & 0.689 & 354510 & 0 \\
+& Combined & 27.639 & 0.8933 & 0.2578 & 5.71 & 1060 & 0.674 & 373683 & 0 \\
+\midrule
+\multirow{4}{*}{counter}
+& Baseline & 25.218 & 0.8328 & 0.3009 & 5.42 & 856 & 0.628 & 233257 & 0 \\
+& Edge & 25.273 & 0.8318 & 0.3020 & 5.45 & 873 & 0.628 & 243249 & 0 \\
+& Adaptive & 25.219 & 0.8324 & 0.3010 & 5.17 & 852 & 0.624 & 232659 & 0 \\
+& Combined & 25.290 & 0.8316 & 0.3016 & 5.54 & 872 & 0.621 & 243813 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The edge loss improves PSNR on both scenes. On \textit{bonsai}, PSNR increases by 0.108 dB. On \textit{counter}, PSNR increases by 0.055 dB. The improvement is modest but consistent for pixel fidelity. However, the cost is also visible: edge loss increases Gaussian count by about 18.5k on \textit{bonsai} and about 10.0k on \textit{counter}. LPIPS is almost unchanged on \textit{bonsai} and worse on \textit{counter}. This means edge loss helps the pixel metric but does not clearly improve perceptual distance.
+
+The adaptive filter result is safe but weak. It preserves quality and slightly lowers training time, but it records zero skips for both scenes. In this protocol, the gate never declares the Gaussian set stable enough to skip. The reason is likely the short 2,000-iteration schedule and the conservative threshold. There is not enough calm late-stage time for the state delta to fall below 0.01.
+
+\subsection{Delta View}
+Table~\ref{tab:delta} summarizes changes relative to the baseline.
+
+\begin{table}[t]
+\centering
+\caption{Changes relative to the baseline. Negative LPIPS is better.}
+\label{tab:delta}
+\begin{tabular}{llrrrr}
+\toprule
+Scene & Variant & \(\Delta\)PSNR & \(\Delta\)LPIPS & \(\Delta\)Time & \(\Delta\)Gauss. \\
+\midrule
+bonsai & Edge & +0.108 & -0.0000 & +0.35 & +18549 \\
+bonsai & Adaptive & +0.033 & -0.0008 & -0.09 & -563 \\
+bonsai & Combined & +0.090 & -0.0004 & -0.01 & +18610 \\
+\midrule
+counter & Edge & +0.055 & +0.0011 & +0.03 & +9992 \\
+counter & Adaptive & +0.001 & +0.0001 & -0.25 & -598 \\
+counter & Combined & +0.072 & +0.0007 & +0.12 & +10556 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The table shows the core story. Edge loss is the only change with visible PSNR gains. Adaptive filtering remains almost identical to baseline. The combined variant gives similar gains to edge loss because the adaptive gate does not skip under the chosen threshold.
+
+\section{Metric-Level Reading}
+\subsection{PSNR}
+PSNR is the most favorable metric for the edge-aware loss. The edge variant improves both scenes, and the combined variant also improves both scenes. This suggests that Sobel-weighted residuals help the model fit local pixel values under the short schedule. The gains are not large enough to claim a broad breakthrough, but they are consistent enough to treat the edge term as useful for this reduced real-scene setting.
+
+The adaptive-only PSNR changes are much smaller. \textit{Bonsai} improves by 0.033 dB and \textit{counter} by 0.001 dB. Since filter skips are zero, these changes should not be credited to saved refresh work. They are better interpreted as small run variation or a side effect of the bookkeeping path.
+
+\subsection{SSIM}
+SSIM is more cautious than PSNR. On \textit{bonsai}, adaptive-only gives the highest SSIM at 0.8940. Edge and combined slightly reduce SSIM compared with baseline despite improving PSNR. On \textit{counter}, both edge and combined reduce SSIM. This means edge weighting can improve local squared-error fidelity while slightly weakening structural similarity.
+
+This pattern is important in real scenes. A captured indoor scene has surfaces, object borders, shadows, and repeated texture. A high-gradient weight map can increase attention to local contrast, but SSIM rewards local structure over a window. The two metrics therefore do not need to move together.
+
+\subsection{LPIPS}
+LPIPS gives the most mixed result. On \textit{bonsai}, edge is almost unchanged and combined improves slightly. On \textit{counter}, edge and combined worsen LPIPS. The adaptive-only LPIPS values are close to baseline. This supports a careful conclusion: edge-aware loss is a mild PSNR aid, not a clear perceptual improvement.
+
+The LPIPS result also argues against selecting only one favorable metric. If the report only emphasized PSNR, the edge loss would look clearly positive. Including LPIPS shows the tradeoff: pixel fidelity improves, but learned perceptual distance may not.
+
+\subsection{Efficiency}
+The efficiency result is straightforward. CPU image storage keeps VRAM low and stable for all eight runs. Edge and combined increase Gaussian count, which is expected because extra edge-weighted gradients encourage more local primitives. Adaptive-only slightly reduces train time and Gaussian count, but zero skips mean that the intended filter-skip mechanism did not activate.
+
+For this reason, the adaptive filter should not be described as a success. It is safe in the sense that quality is preserved. It is not effective in the sense of reducing filter refresh count. The correct lesson is that the gate threshold is too conservative for a 2,000-iteration real-scene run.
+
+\section{Scene-Specific Discussion}
+\subsection{Bonsai}
+\textit{Bonsai} benefits more from edge weighting than \textit{counter}. This is expected because the scene contains many fine leaves and thin branches. The edge term gives those high-gradient regions stronger supervision. The PSNR gain is small but meaningful for a 2,000-iteration run. The Gaussian count increase indicates that the gain comes with extra primitive allocation.
+
+The adaptive result on \textit{bonsai} is also slightly better than baseline in PSNR, SSIM, and LPIPS, but the filter statistics show no skipped updates. This means the quality change is likely run-level variation or a small side effect of the added state check, not a true efficiency gain. The report therefore does not claim that adaptive refresh worked as intended.
+
+\subsection{Counter}
+\textit{Counter} is less favorable for edge loss. PSNR still improves, but SSIM and LPIPS worsen. This suggests that edge weighting can sharpen or fit local contrast while hurting broader structural similarity. The scene has many surfaces and object boundaries, so a Sobel weight map may overemphasize local edges without improving global view quality.
+
+Adaptive filtering on \textit{counter} stays extremely close to baseline. It reduces train time from 5.42 to 5.17 minutes, but because skips are zero, this is not evidence for the intended skip mechanism. It is better treated as timing noise or a small difference in the final Gaussian count.
+
+\section{Why the Adaptive Gate Did Not Skip}
+The adaptive rule has three safety checks. It refreshes when topology changes, when too many iterations have passed, or when the median center/scale delta is above threshold. In this final protocol, densification ends at iteration 1,000 and training ends at iteration 2,000. This leaves a late phase of only about 1,000 iterations. The rule still refreshes every scheduled interval because the measured state change remains above the threshold or the max-skip condition forces a refresh before a skip can accumulate.
+
+This result is not useless. It shows that a safe gate can be too safe. A method change can be correct in code but ineffective under a certain budget. For a future version, I would test three changes. First, lower the delta threshold or use a percentile that ignores a small set of active Gaussians. Second, use a longer post-densification phase so that the representation has time to settle. Third, profile the filter refresh cost by itself, so the threshold can be tuned to the real time cost rather than to an abstract center/scale delta.
+
+There is also a scene reason. Real captures contain more uneven depth and texture than centered synthetic objects. Even when the final view quality is stable, many Gaussians may still make small position or scale changes. A global median delta may be too crude to detect when the visible effect of those changes is small. A better gate might use projected footprint change in the active camera set rather than raw 3D state change.
+
+\section{Visual Comparisons}
+Figures~\ref{fig:bonsai0}--\ref{fig:counter20} show fixed test views selected before comparing metrics. Each panel includes ground truth, baseline, edge, adaptive, combined, plus baseline and combined error maps. The views are indexed consistently across variants.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_boyang/bonsai_view_00000_comparison.png}
+\caption{\textit{Bonsai} view 00000. Edge and combined results preserve slightly more high-frequency detail, while the error maps remain close.}
+\label{fig:bonsai0}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_boyang/bonsai_view_00020_comparison.png}
+\caption{\textit{Bonsai} view 00020. The adaptive result is visually close to baseline, matching its zero-skip behavior.}
+\label{fig:bonsai20}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_boyang/counter_view_00000_comparison.png}
+\caption{\textit{Counter} view 00000. Local edge emphasis improves PSNR but does not clearly reduce perceptual error.}
+\label{fig:counter0}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{../results/figures_boyang/counter_view_00020_comparison.png}
+\caption{\textit{Counter} view 00020. Combined follows the edge-loss trend because adaptive skipping is inactive.}
+\label{fig:counter20}
+\end{figure*}
+
+The qualitative evidence supports the metrics. The visual changes are subtle because 2,000 iterations already produce recognizable views but not final high-quality reconstructions. Error maps show that the combined variant does not create a large new failure region, but it also does not solve all residual detail errors. On \textit{counter}, the gains are more numeric than visual.
+
+\section{Threats to Validity}
+\subsection{Reduced Iteration Count}
+The largest threat is the reduced training budget. The official Mip-NeRF 360 protocol trains much longer. A longer run might change the edge-loss outcome, and it would give the adaptive gate more late-stage time. Therefore, the results should be read as a resource-bounded reproduction and ablation, not as a paper-level benchmark claim.
+
+\subsection{Single Seed}
+All final runs use the same fixed seed path. This makes the ablation fair but does not measure variance. The PSNR gains from edge loss are small, so multiple seeds would make the conclusion stronger. The package keeps raw logs so that future runs can be added without changing the report structure.
+
+\subsection{Laptop Hardware}
+The GPU and Windows setup shape the protocol. CPU image storage was chosen for stability, but it differs from a high-memory workstation run. This affects speed more than image quality because every variant uses the same loading path. Still, the reported train times should be viewed as local-machine times.
+
+\subsection{Metric Scope}
+The report uses PSNR, SSIM, LPIPS, FPS, VRAM, training time, Gaussian count, and filter statistics. It does not include depth accuracy, camera-pose error, or real-time SLAM tracking performance. The project is therefore a view-synthesis reproduction and improvement study, not a full mapping-system evaluation.
+
+\section{Future Work}
+For edge-aware loss, the next step is to reduce the weight and delay the warmup. The current \(\alpha=0.5\) improves PSNR but increases Gaussian count. A lighter weight may keep the fidelity gain while reducing extra primitives. A mask based on stable scene boundaries, rather than every Sobel response, may also avoid overemphasizing texture.
+
+For adaptive filtering, the next step is to make the gate less global. A median over all Gaussians can miss the fact that only visible or large-footprint Gaussians matter for the current render quality. A screen-footprint change score may better match the filter's real purpose. Another option is to record filter-refresh wall time directly and skip only when the expected gain is worth the quality risk.
+
+For evaluation, the next step is a longer schedule. A 5k or 7k run would remain much cheaper than 30k but would provide a longer post-densification stage. It would also produce clearer visual differences in the fixed-view panels. The current package can be rerun with the same scripts by changing only \texttt{--iterations} and \texttt{--densify\_until\_iter}.
+
+\section{Assignment Compliance}
+Table~\ref{tab:checklist} maps the assignment goals to concrete artifacts. This table is included to make grading easier and to show where each requirement appears in the package.
+
+\begin{table}[t]
+\centering
+\caption{Requirement-to-artifact checklist.}
+\label{tab:checklist}
+\begin{tabular}{p{0.43\columnwidth}p{0.47\columnwidth}}
+\toprule
+Requirement & Evidence \\
+\midrule
+Recent paper and public code & Mip-Splatting official repository and CVPR 2024 paper. \\
+Different scene choice & Mip-NeRF 360 \textit{bonsai} and \textit{counter}. \\
+Two limitations & Detail supervision and fixed filter upkeep. \\
+Two method changes & Edge-aware loss and adaptive filter gate. \\
+Ablations & Four variants across two scenes. \\
+Quality metrics & PSNR, SSIM, LPIPS in CSV/JSON. \\
+Efficiency metrics & Train time, VRAM, FPS, Gaussian count, updates, skips. \\
+Visual proof & Four fixed-view panels with error maps. \\
+Reproducibility & Logs, configs, commands, report source, GitHub branch. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Failure and Resource Notes}
+Two resource notes are important for honesty. First, the default network GUI port failed on Windows with a socket-permission error. I fixed this by adding a script-level \texttt{--port} parameter and using port 0, which asks the system for a free port. This does not alter training math.
+
+Second, the final protocol is reduced. It uses real Mip-NeRF 360 scenes, but it is not the official full-length run. The reduced protocol was chosen after smoke tests showed that the full eight-run matrix would be too slow for the available laptop schedule. I keep the same scenes, same resolution factor, and same split rather than falling back to easier content. The report labels the protocol clearly so that the numbers are not confused with paper results.
+
+The adaptive filter negative result is also retained. It would be misleading to claim a speedup when the skip count is zero. The correct interpretation is that the current threshold is too conservative for this short real-scene schedule. Future tests should lower the threshold, use a percentile other than the median, or run a longer schedule with more post-densification time.
+
+\section{Reproducibility Package}
+The package contains:
+\begin{itemize}
+    \item final PDF and this report source;
+    \item raw CSV and JSON metric files;
+    \item training, render, and metric logs for all eight runs;
+    \item fixed-view render panels and selected render files;
+    \item config files and runtime-stat JSON files from each model directory;
+    \item source snapshots for the changed scripts and loss code;
+    \item the GitHub branch link and exact commands.
+\end{itemize}
+No metric row is hand-edited. The report tables are copied from \texttt{results/boyang\_metrics.csv}. The figures are generated by \texttt{scripts/make\_slam\_final\_figures.py}.
+
+\section{Exact Run Record}
+This section records the actual run path so the experiment can be repeated without guessing hidden settings. The data archive was stored outside the repository under \texttt{data/mipnerf360\_raw}. The scene folders used by training were placed under \texttt{360\_v2}. Only two folders were extracted, \texttt{bonsai} and \texttt{counter}. No other scene was used for the final metric table or visual panels.
+
+The final training driver used \texttt{scripts/run\_slam\_final\_experiments.py}. The active options were \texttt{--dataset\_dir 360\_v2}, \texttt{--output\_dir outputs/slam\_final\_boyang}, \texttt{--log\_dir logs/slam\_final\_boyang}, \texttt{--scenes bonsai counter}, \texttt{--variants baseline edge adaptive\_filter combined}, \texttt{--iterations 2000}, \texttt{--resolution 2}, \texttt{--data\_device cpu}, \texttt{--render\_data\_device cpu}, and \texttt{--densify\_until\_iter 1000}. The driver also used \texttt{--skip\_completed} so an interrupted run could continue, and \texttt{--continue\_on\_error} so a failed case would be logged rather than silently lost. No failure file was produced for the final run.
+
+The final matrix produced eight model folders. Each folder contains \texttt{cfg\_args}, \texttt{cameras.json}, \texttt{train\_stats.json}, \texttt{test\_render\_stats.json}, \texttt{results.json}, and \texttt{per\_view.json}. These files are enough to audit the command-line settings, camera split, runtime behavior, mean metrics, and per-view scores. The package copies these files into a config folder grouped by variant and scene.
+
+After all runs finished, I called the aggregation script with the same scene and variant order. It wrote \texttt{results/boyang\_metrics.csv} and \texttt{results/boyang\_metrics.json}. The CSV has one row per scene and variant. The JSON contains the same rows for machine-readable inspection. The figure script then used four fixed view keys: \texttt{bonsai:0}, \texttt{bonsai:20}, \texttt{counter:0}, and \texttt{counter:20}. These view choices were made before reading which variant looked best.
+
+\section{Package Audit}
+The final package is intended to be checked by a grader without rerunning training. For that reason it includes several audit files. The log folder stores the driver output plus one training log, one render log, and one metric log for every scene-variant pair. The metric folder stores the raw CSV and JSON. The figure folder stores the four comparison panels. The render folder stores selected ground-truth and predicted images for the same fixed views.
+
+I also checked the image panels directly. The four PNGs all have nonzero standard deviation, so they are not blank render failures. The measured RGB standard deviations were about 86.03, 80.54, 83.94, and 85.08 for the four panels. The old scene-name scan was also run over the Boyang README, report source, metrics, figures, and changed scripts. It returned no hits. This scan is important because the project intentionally uses different scene content from earlier packages.
+
+The desktop outer ZIP will contain three top-level items: the final PDF, the inner data ZIP, and a GitHub link text file. The inner ZIP will contain the report source, logs, raw metrics, generated figures, selected renders, config snapshots, source snapshots, environment file, exact-command notes, and the branch link. This nested structure keeps the desktop package simple while preserving enough raw evidence inside the inner archive.
+
+The GitHub branch records the code changes. The ZIP records generated data that should not be committed, such as logs, rendered images, and metric outputs. This separation is intentional: the repository is for code and report source, while the ZIP is for reproducibility artifacts and grader-visible evidence.
+
+\section{Conclusion}
+This project reproduces Mip-Splatting on two Mip-NeRF 360 real scenes and tests two independent method changes. The edge-aware reconstruction loss gives modest PSNR gains on both scenes, but it increases Gaussian count and does not clearly improve LPIPS. The adaptive 3D filter update preserves quality but records zero skips under the selected threshold, so the intended efficiency gain is not achieved. The combined variant mostly follows the edge-loss behavior.
+
+The final outcome is therefore a mixed but useful result. Edge weighting is a plausible improvement for real-scene detail under a short training budget, while adaptive filtering needs a less conservative gate or a longer late phase. Most importantly, the project keeps the evaluation honest: reduced protocol, real scenes, fixed ablations, raw logs, and negative results are all included.
+
+\begin{thebibliography}{9}
+\bibitem{mipnerf360}
+J. T. Barron, B. Mildenhall, D. Verbin, P. P. Srinivasan, and P. Hedman, ``Mip-NeRF 360: Unbounded Anti-Aliased Neural Radiance Fields,'' in \emph{CVPR}, 2022.
+
+\bibitem{3dgs}
+B. Kerbl, G. Kopanas, T. Leimkuehler, and G. Drettakis, ``3D Gaussian Splatting for Real-Time Radiance Field Rendering,'' \emph{ACM Transactions on Graphics}, 2023.
+
+\bibitem{mipsplatting}
+Z. Yu, A. Chen, B. Huang, T. Sattler, and A. Geiger, ``Mip-Splatting: Alias-free 3D Gaussian Splatting,'' in \emph{CVPR}, 2024.
+\end{thebibliography}
+
+\end{document}
