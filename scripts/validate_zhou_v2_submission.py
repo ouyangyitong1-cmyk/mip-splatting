@@ -23,6 +23,9 @@ PRIMARY_VARIANTS = ["baseline", "edge_w0p5", "adaptive_t0p01", "combined_w0p5_t0
 EDGE_VARIANTS = ["baseline", "edge_w0p1", "edge_w0p25", "edge_w0p5"]
 ADAPTIVE_VARIANTS = ["baseline", "adaptive_t0p005", "adaptive_t0p01", "adaptive_t0p02"]
 BANNED_REPORT_SCENES = ["lego", "ficus", "bonsai", "counter", "room", "kitchen", "bicycle", "flowers"]
+STUDENT_NAME = "\u5468\u6210\u9f99"
+PDF_NAME = f"2335052729_{STUDENT_NAME}_SLAM2026Final.pdf"
+ZIP_NAME = f"2335052729_{STUDENT_NAME}_SLAM2026Final.zip"
 
 
 class Checker:
@@ -209,7 +212,7 @@ def check_report(checker, project_root, report_tex, pdf_path):
     report_tex = resolve(project_root, report_tex)
     pdf_path = resolve(project_root, pdf_path)
     checker.check("final PDF exists", pdf_path.exists(), str(pdf_path))
-    checker.check("final PDF filename is strict", pdf_path.name == "2335052729_周成龙_SLAM2026Final.pdf", pdf_path.name)
+    checker.check("final PDF filename is strict", pdf_path.name == PDF_NAME, pdf_path.name)
     if pdf_path.exists():
         pages = pdf_page_count(pdf_path)
         checker.check("PDF page count is 8-15", 8 <= pages <= 15, f"pages={pages}")
@@ -239,19 +242,19 @@ def check_package(checker, project_root, package_dir, zip_path, github_link):
     github_link = resolve(project_root, github_link)
     checker.check("package directory exists", package_dir.exists(), str(package_dir))
     checker.check("ZIP exists", zip_path.exists(), str(zip_path))
-    checker.check("ZIP filename is strict", zip_path.name == "2335052729_周成龙_SLAM2026Final.zip", zip_path.name)
+    checker.check("ZIP filename is strict", zip_path.name == ZIP_NAME, zip_path.name)
     required_dirs = ["metrics", "logs", "configs", "figures", "renders", "source", "commands", "report"]
     if package_dir.exists():
         for name in required_dirs:
             checker.check(f"package contains {name}/", (package_dir / name).exists())
-        for name in ["README_IMPROVEMENT.md", "GitHub_Link_Zhou.txt", "2335052729_周成龙_SLAM2026Final.pdf"]:
+        for name in ["README_IMPROVEMENT.md", "GitHub_Link_Zhou.txt", PDF_NAME]:
             checker.check(f"package root contains {name}", (package_dir / name).exists())
     if zip_path.exists():
         with zipfile.ZipFile(zip_path, "r") as archive:
             names = set(archive.namelist())
         for name in required_dirs:
             checker.check(f"ZIP contains {name}/", any(item.startswith(f"{name}/") for item in names))
-        for name in ["README_IMPROVEMENT.md", "GitHub_Link_Zhou.txt", "2335052729_周成龙_SLAM2026Final.pdf"]:
+        for name in ["README_IMPROVEMENT.md", "GitHub_Link_Zhou.txt", PDF_NAME]:
             checker.check(f"ZIP root contains {name}", name in names)
 
     checker.check("GitHub link file exists", github_link.exists(), str(github_link))
@@ -268,9 +271,9 @@ def main():
     parser.add_argument("--log_dir", default="logs/slam_final_zhou_extended")
     parser.add_argument("--result_dir", default="results/zhou_extended")
     parser.add_argument("--report_tex", default="report_zhou/main.tex")
-    parser.add_argument("--pdf_path", default="2335052729_周成龙_SLAM2026Final.pdf")
+    parser.add_argument("--pdf_path", default=PDF_NAME)
     parser.add_argument("--package_dir", default="submission_data_zhou_v2")
-    parser.add_argument("--zip_path", default="2335052729_周成龙_SLAM2026Final.zip")
+    parser.add_argument("--zip_path", default=ZIP_NAME)
     parser.add_argument("--github_link", default="GitHub_Link_Zhou.txt")
     parser.add_argument("--iteration", type=int, default=30000)
     args = parser.parse_args()

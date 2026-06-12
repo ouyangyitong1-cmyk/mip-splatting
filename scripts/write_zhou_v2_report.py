@@ -187,7 +187,7 @@ The experiments run on a Windows workstation with Python 3.10, PyTorch 2.6.0+cu1
 The two scenes are \textit{{chair}} and \textit{{drums}}. \textit{{chair}} contains curved fabric, thin legs, and strong silhouettes. \textit{{drums}} contains multiple cylinders, highlights, and internal structures. The pair is intentionally different from the other local reports and gives two distinct synthetic-object geometries.
 
 \subsection{{Metrics}}
-Quality is measured by PSNR, SSIM, and LPIPS. Efficiency and resource behavior are measured by training minutes, peak allocated VRAM, test-render FPS, final Gaussian count, filter refreshes, skipped refreshes, refresh time, and adaptive-check time. Gaussian count is included because a method can appear sharper while silently making the map larger.
+Quality is measured by PSNR, SSIM, and LPIPS. Efficiency and resource behavior are measured by training minutes, peak allocated VRAM, test-render FPS, final Gaussian number, filter refreshes, skipped refreshes, refresh time, and adaptive-check time. Gaussian number is included because a method can appear sharper while silently making the map larger.
 
 \section{{Identified Limitations}}
 \subsection{{Boundary Residuals Are Not Separately Controlled}}
@@ -278,7 +278,7 @@ The edge-loss hypothesis is rejected under the tested protocol. The negative con
 This result is useful for SLAM-oriented reconstruction. A map that is larger and sharper in selected training regions is not necessarily better for navigation, inspection, or stable novel-view rendering. Local edge emphasis can conflict with anti-aliased scale stability, especially when the baseline already combines L1, SSIM, densification, and Mip-Splatting filters.
 
 \subsection{{Adaptive Filter Maintenance}}
-The adaptive-filter hypothesis is partially supported. Quality is preserved, and many scheduled refreshes can be skipped. However, training minutes do not scale directly with skip count. The profile counters show that filter refresh is only one component of total training time. Rasterization, gradient computation, memory movement, and densification still dominate many runs.
+The adaptive-filter hypothesis is partially supported. Quality is preserved, and many scheduled refreshes can be skipped. However, training minutes do not scale directly with skip totals. The profile measurements show that filter refresh is only one component of total training time. Rasterization, gradient computation, memory movement, and densification still dominate many runs.
 
 For SLAM systems, the useful lesson is conservative gating. Maintenance work should react to measured map changes, but the gate should expose both safety and cost evidence. A policy that skips work but hurts quality would not be acceptable. The tested adaptive variants avoid collapse, making them a safer direction than the edge loss.
 

@@ -4,7 +4,7 @@ Student: Chenglong Zhou
 Student ID: 2335052729  
 Branch: `zhou-chenglong-final-v2`
 
-This branch reproduces and extends Mip-Splatting on two NeRF Synthetic scenes, `chair` and `drums`. The project keeps the original Mip-Splatting baseline as a control and evaluates two method-level changes: Sobel-weighted edge supervision and convergence-aware 3D filter maintenance. The v2 revision adds three random seeds, edge-weight sensitivity, adaptive-threshold sensitivity, and profile counters for filter maintenance.
+This branch reproduces and extends Mip-Splatting on two NeRF Synthetic scenes, `chair` and `drums`. The project keeps the original Mip-Splatting baseline as a control and evaluates two method-level changes: Sobel-weighted edge supervision and convergence-aware 3D filter maintenance. The v2 revision adds three random seeds, edge-weight sensitivity, adaptive-threshold sensitivity, and profile measurements for filter maintenance.
 
 ## Method Changes
 
