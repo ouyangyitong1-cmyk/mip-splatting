@@ -32,11 +32,20 @@ def normalize_github_url(remote):
     return remote
 
 
+def preferred_remote_url(project_root):
+    for remote_name in ["fork", "origin"]:
+        try:
+            return git_text(project_root, ["remote", "get-url", remote_name])
+        except subprocess.CalledProcessError:
+            continue
+    raise subprocess.CalledProcessError(1, ["git", "remote", "get-url", "fork|origin"])
+
+
 def write_github_link(project_root, path, dry_run=False):
     branch = git_text(project_root, ["branch", "--show-current"])
     commit = git_text(project_root, ["rev-parse", "HEAD"])
     try:
-        remote = git_text(project_root, ["remote", "get-url", "origin"])
+        remote = preferred_remote_url(project_root)
         repo_url = normalize_github_url(remote)
     except subprocess.CalledProcessError:
         repo_url = "<repository-url>"

@@ -218,7 +218,31 @@ If $\Delta$ is below the tested threshold and the maximum skip limit has not bee
 \section{{Implementation Details}}
 The edge loss is isolated in \texttt{{utils/edge\_loss.py}}, while `train.py' exposes flags for the loss weight, warmup, and percentile. The adaptive filter code is implemented in `train.py' where the 3D filter is already maintained. Defaults preserve baseline behavior unless new flags are passed.
 
-The v2 runner, \texttt{{scripts/run\_slam\_final\_extended.py}}, writes outputs as \texttt{{outputs/slam\_final\_zhou\_extended/seed\_<seed>/<variant>/<scene>}}. It logs the exact train, render, and metric command before execution and skips only runs that already have \texttt{{results.json}}, \texttt{{train\_stats.json}}, and \texttt{{test\_render\_stats.json}}. The aggregator reads those JSON files and produces raw and summary CSV/JSON files. This makes each table traceable to a concrete run directory.
+The v2 runner, \texttt{{scripts/run\_slam\_final\_extended.py}}, writes one directory per seed, variant, and scene. It logs the exact train, render, and metric command before execution and skips only runs that already have \texttt{{results.json}}, \texttt{{train\_stats.json}}, and \texttt{{test\_render\_stats.json}}. The aggregator reads those JSON files and produces raw and summary CSV/JSON files. This makes each table traceable to a concrete run directory.
+
+\section{{Reproduction Protocol Audit}}
+\subsection{{Scene Non-Overlap and Object Choice}}
+The submitted scene pair is deliberately restricted to \textit{{chair}} and \textit{{drums}}. This is not only a convenience choice; it is part of the academic control for this revision. Several local reports use other objects or outdoor captures, so reusing those scenes would make the narrative and visual evidence look too similar. The chosen pair has two useful properties. First, both scenes are synthetic objects with known camera splits and stable white-background evaluation, so they can be reproduced without changing the original data conversion path. Second, they stress different aspects of a Gaussian representation. \textit{{chair}} contains fabric, thin supports, and silhouette boundaries. \textit{{drums}} has specular rings, cylinders, rods, and repeated internal structures. A method that only works on one of them is therefore not presented as a general fix.
+
+The baseline is treated as the control condition rather than as a placeholder. Each seed writes its own model directory, command logs, train statistics, render statistics, and metric output. No row in the final tables is transferred from the earlier submission or from another student's report. This matters because the final conclusions are negative and mixed: the report must show that those conclusions come from the same implementation and hardware path as the proposed changes.
+
+\subsection{{Run Matrix and Traceability}}
+The full matrix contains 48 runs. For each scene and seed, the baseline is paired with seven modified settings: three edge weights, three adaptive thresholds, and one combined setting. The raw table contains one row per run. The summary table then groups rows by scene and variant and reports mean and standard deviation across seeds. The final package also keeps the three source JSON files for every row: \texttt{{results.json}} for PSNR/SSIM/LPIPS, \texttt{{train\_stats.json}} for training time, VRAM, Gaussian number, and filter profile values, and \texttt{{test\_render\_stats.json}} for render FPS.
+
+This design removes two common weaknesses in course reproductions. First, it prevents accidental cherry picking: if one seed gives a favorable result, the mean and standard deviation still expose the trend across all seeds. Second, it separates quality and resource evidence. A method can improve an image metric while creating many more primitives or increasing runtime. The raw data therefore records both the reconstruction score and the representation cost.
+
+\subsection{{Success Criteria}}
+The hypotheses are intentionally falsifiable. The edge-loss hypothesis is considered supported only if at least one weight improves PSNR or LPIPS without a large increase in Gaussian number. A visual difference alone is not enough because edge emphasis can make an image look locally sharper while reducing multi-view stability. The adaptive-filter hypothesis is considered supported only if quality is preserved and the profile data explains the runtime change. Skip totals alone are not treated as speedup: a skipped refresh only matters if the saved maintenance work is large relative to the full training loop.
+
+\section{{Implementation Audit}}
+\subsection{{Edge Loss Integration}}
+The Sobel term is added after the default reconstruction loss, not by replacing the baseline objective. This preserves the original Mip-Splatting loss path and makes the modification easy to disable. The warmup keeps early optimization close to the baseline during the unstable initialization phase. The percentile clamp prevents a small number of very large gradients from dominating the loss map. Even with those precautions, the result is negative, which suggests that the failure is not only caused by an obvious implementation error.
+
+\subsection{{Adaptive Filter Gate}}
+The adaptive gate compares current Gaussian positions and scales with a stored snapshot. Densification and pruning invalidate the snapshot because the primitive set changes. After a refresh, the new snapshot becomes the reference for later scheduled decisions. This is intentionally conservative. It does not attempt to predict every camera's aliasing behavior; it only asks whether the global primitive distribution has changed enough to justify a maintenance refresh. The profile fields record scheduled refreshes, skipped refreshes, measured refresh seconds, adaptive checks, and adaptive-check seconds.
+
+\subsection{{Why Profile Time Is Necessary}}
+The original submission observed that adaptive filtering can preserve quality but does not always reduce wall-clock time. The v2 revision turns that observation into a measurable question. If refresh seconds are small compared with rasterization, gradient computation, data movement, or densification, then even a large skip total will not produce a large speedup. Conversely, if refresh time is large and skips do not hurt PSNR/LPIPS, the method becomes a useful resource policy. This is why the report includes both skip totals and refresh seconds rather than only listing filter updates.
 
 \section{{Experiments}}
 The full matrix contains 48 runs: 3 seeds, 2 scenes, and 8 unique variants. Four variants form the primary comparison: baseline, edge weight 0.50, adaptive threshold 0.010, and the combined setting. The remaining variants are sensitivity studies for edge weight and adaptive threshold.
@@ -235,6 +259,17 @@ Table~\ref{{tab:edge}} answers the most important criticism of the original subm
 
 Table~\ref{{tab:adaptive}} shows a different behavior. Adaptive filtering preserves quality more reliably than edge loss, and threshold 0.010 skips about {n['chair']['adaptive_skips']} refreshes on \textit{{chair}} and {n['drums']['adaptive_skips']} on \textit{{drums}}. The measured refresh-time profile is about {n['chair']['adaptive_refresh']} seconds and {n['drums']['adaptive_refresh']} seconds for that setting, so refresh skipping alone cannot guarantee a large end-to-end speedup.
 
+\subsection{{Reading the Primary Matrix}}
+The primary matrix supports a clear hierarchy among the tested ideas. Baseline remains the strongest quality-resource reference. The edge-only variant reduces PSNR on both scenes and increases the final Gaussian number. The adaptive-only variant is much closer to baseline quality and often changes resource behavior without producing a visible reconstruction failure. The combined variant is not a rescue of the edge term. Its quality follows the edge-only direction, while its filter profile follows the adaptive mechanism. This separation is useful because it shows that the two code changes interact but do not cancel each other's weaknesses.
+
+The standard deviations are also important. On \textit{{chair}}, the baseline PSNR standard deviation is small, so the edge-weight reduction cannot be dismissed as seed noise. On \textit{{drums}}, the absolute PSNR values are lower and the scene is more difficult, but the edge trend is still negative at the tested weights. The adaptive variants have small quality variation across seeds, which supports the claim that the gate is conservative. Their runtime differences should be read more carefully because Windows process scheduling and GPU state can introduce minute-level variation.
+
+\subsection{{Edge Weight Sensitivity}}
+The edge ablation directly addresses the concern that the original weight was too large. If weight 0.50 were the only tested setting, the negative result could be explained as simple over-weighting. The v2 matrix shows a smoother pattern: reducing the weight lowers the resource penalty, but it still does not create a reliable quality gain. This means the mechanism is not simply ``too much edge loss.'' The added Sobel term changes how optimization and densification allocate capacity. Smaller weights reduce the damage, but the method still fails the predeclared success criterion.
+
+\subsection{{Adaptive Threshold Sensitivity}}
+The adaptive threshold ablation shows a safer kind of sensitivity. Thresholds 0.005, 0.010, and 0.020 all preserve image quality within a small band. The higher thresholds skip more scheduled work, but the wall-clock time does not decrease in direct proportion to skip totals. This is the central profile finding. The adaptive gate is a correctness-preserving maintenance policy, but on this hardware the saved refresh work is not the only large cost. The implementation therefore supports the safety part of the hypothesis more strongly than the speedup part.
+
 \section{{Qualitative Results}}
 \begin{{figure*}}[t]
 \centering
@@ -249,6 +284,34 @@ Table~\ref{{tab:adaptive}} shows a different behavior. Adaptive filtering preser
 \caption{{\textit{{drums}} view 00050 from seed 0. Edge-based variants do not provide a visually reliable gain despite their larger Gaussian sets.}}
 \label{{fig:drums50}}
 \end{{figure*}}
+
+\begin{{figure*}}[t]
+\centering
+\includegraphics[width=\textwidth]{{../results/figures_zhou_v2/chair_view_00150_seed_0_comparison.png}}
+\caption{{\textit{{chair}} view 00150 from seed 0. A second view is included to avoid judging the method from a single favorable camera.}}
+\label{{fig:chair150}}
+\end{{figure*}}
+
+\begin{{figure*}}[t]
+\centering
+\includegraphics[width=\textwidth]{{../results/figures_zhou_v2/drums_view_00150_seed_0_comparison.png}}
+\caption{{\textit{{drums}} view 00150 from seed 0. The difficult internal structures remain stable under adaptive filtering but are not improved by edge emphasis.}}
+\label{{fig:drums150}}
+\end{{figure*}}
+
+\begin{{figure}}[t]
+\centering
+\includegraphics[width=\columnwidth]{{../results/figures_zhou_v2/primary_psnr_mean_std.png}}
+\caption{{Primary PSNR mean and standard deviation over three seeds.}}
+\label{{fig:primary_psnr}}
+\end{{figure}}
+
+\begin{{figure}}[t]
+\centering
+\includegraphics[width=\columnwidth]{{../results/figures_zhou_v2/primary_lpips_mean_std.png}}
+\caption{{Primary LPIPS mean and standard deviation over three seeds. Lower is better.}}
+\label{{fig:primary_lpips}}
+\end{{figure}}
 
 \begin{{figure}}[t]
 \centering
@@ -271,6 +334,35 @@ Table~\ref{{tab:adaptive}} shows a different behavior. Adaptive filtering preser
 \label{{fig:resource}}
 \end{{figure}}
 
+\subsection{{Visual Evidence}}
+Figures~\ref{{fig:chair50}}--\ref{{fig:drums150}} show two fixed views per scene. The panels include ground truth, all primary variants, and error maps for the baseline and adaptive result. The most important observation is not that the differences are dramatic. In fact, the visual differences are often subtle because the baseline already reconstructs these scenes well. The useful evidence is that edge supervision does not systematically remove the dominant residuals. In several regions it keeps local contrast but changes nearby structure or leaves the same error pattern visible.
+
+The adaptive result is visually close to the baseline. This supports the quantitative reading: the gate can skip many refreshes without obviously damaging scale-stable rendering. The lack of visible improvement is also expected. Adaptive filtering is a maintenance policy, not a new appearance model. Its goal is to preserve quality while reducing unnecessary work, so success should be judged by quality preservation and measured cost rather than by sharper images.
+
+\subsection{{Chart Evidence}}
+Figures~\ref{{fig:primary_psnr}} and~\ref{{fig:primary_lpips}} summarize the primary quality metrics. They show that the edge and combined variants move in the wrong direction on both scenes, while adaptive filtering stays near baseline. Figure~\ref{{fig:edge_sensitivity}} then shows that this conclusion is not tied to one weight. Figure~\ref{{fig:adaptive_profile}} shows why skip totals need profile context. Figure~\ref{{fig:resource}} combines PSNR, Gaussian number, and training time, making the cost of edge supervision visible.
+
+\section{{Scene-Level Diagnosis}}
+\subsection{{Chair}}
+The \textit{{chair}} scene is the easier of the two in absolute PSNR, but it is useful for boundary behavior. Thin supports and high-contrast silhouettes make edge supervision attractive at first glance. The experiments reject that intuition. The edge variants allocate more Gaussian primitives yet do not improve the reported metrics. The error maps suggest that high-gradient emphasis does not only sharpen the target boundary; it also changes how the optimizer distributes primitives around nearby textured regions. The adaptive gate behaves safely on this scene. It changes refresh behavior and profile time while preserving the high baseline score.
+
+\subsection{{Drums}}
+The \textit{{drums}} scene has lower PSNR and more complex internal structure. This makes it a better stress test for false improvements. If an edge term only improves already easy boundaries, it should not be considered a robust method. The edge variants again fail to improve the mean score. The combined variant inherits the larger-map behavior of edge supervision and does not recover the lost quality. Adaptive filtering is again safer: quality remains close to baseline, but the speed advantage is modest. The scene therefore supports the same broad conclusion as \textit{{chair}} from a harder geometry.
+
+\section{{Failure Case Accounting}}
+\subsection{{Metric-Level Failure}}
+The edge-loss result is classified as a failure before looking at any single attractive crop. This is important because high-gradient losses can create a misleading local impression. A boundary may look slightly crisper in one view while the multi-view representation becomes less efficient or less stable. The report therefore treats PSNR, SSIM, LPIPS, and Gaussian count as a joint decision. In the final summary, edge supervision does not improve the quality metrics enough to offset the larger representation. The failure is visible at weight 0.50, and the sensitivity study shows that lowering the weight does not turn the method into a reliable positive result.
+
+The combined setting is another useful failure case. If the adaptive gate solved the weakness of the edge loss, the combined variant would recover baseline quality while keeping some maintenance savings. Instead, it follows the edge-loss quality trend. This means the negative result is not caused by filter scheduling alone. The appearance loss changes optimization pressure early enough that the later maintenance policy cannot fully undo the resulting primitive allocation.
+
+\subsection{{Resource-Level Failure}}
+The resource evidence is as important as the image metrics. In an explicit Gaussian map, the final primitive count is not a secondary number; it affects memory, rendering, storage, and any downstream map operation. Edge supervision increases the number of primitives while failing to improve reconstruction quality. From a SLAM perspective, this is a poor tradeoff even if some boundaries look subjectively sharper. A useful improvement should either raise quality at comparable map size or reduce resource cost at comparable quality. The tested edge term does neither.
+
+The adaptive variants show a different resource story. They do not make the reconstruction sharper, but they preserve quality while changing refresh behavior. Their limitation is that skipped refreshes are not the same as saved wall-clock time. The profile fields show that refresh maintenance is measurable but only one part of the training loop. This distinction prevents the report from overstating the adaptive result. The gate is a promising safety mechanism, not a proven global accelerator.
+
+\subsection{{Decision Boundary for the Final Claim}}
+The final claim is deliberately narrow. It does not say that all edge-aware reconstruction is ineffective, and it does not say that adaptive maintenance will always be fast. It says that, under this code path, data split, hardware, and three-seed matrix, the direct Sobel-weighted loss should be rejected while the primitive-change gate remains a conservative partial improvement. The distinction matters for a course final project because the goal is not to make every proposed idea look successful. The goal is to produce a reproducible engineering judgment from real runs. The negative result is therefore part of the contribution: it identifies a plausible modification that should not be adopted without a better mechanism.
+
 \section{{Discussion}}
 \subsection{{Edge Supervision}}
 The edge-loss hypothesis is rejected under the tested protocol. The negative conclusion is stronger than in the original submission because three weights and three seeds are tested. The likely mechanism is that Sobel upweighting changes the gradient field seen by densification. The optimizer allocates more primitives around high-frequency regions, but those primitives do not improve multi-scale test quality.
@@ -282,14 +374,40 @@ The adaptive-filter hypothesis is partially supported. Quality is preserved, and
 
 For SLAM systems, the useful lesson is conservative gating. Maintenance work should react to measured map changes, but the gate should expose both safety and cost evidence. A policy that skips work but hurts quality would not be acceptable. The tested adaptive variants avoid collapse, making them a safer direction than the edge loss.
 
+\subsection{{Why the Negative Result Matters}}
+Negative results are useful only when the experiment is strong enough to rule out simple alternative explanations. This revision addresses three such explanations. First, the result is not based on a single seed. Second, the result is not based on a single edge weight. Third, the result is not based on one scene. Across these controls, edge supervision remains unattractive. The method increases representation size and fails to improve the reconstruction metrics. The conclusion is therefore not that edge information is always useless, but that this direct Sobel-weighted image loss is not a good modification for this Mip-Splatting setup.
+
+\subsection{{What the Adaptive Result Does and Does Not Prove}}
+The adaptive result should also be interpreted carefully. It proves that a simple primitive-change gate can preserve quality in the tested scenes. It does not prove a universal speedup. The profile data shows that refresh work is measurable but not always dominant. A stronger version would need a more detailed cost model, perhaps considering camera visibility, screen-space footprint, or recent residual changes. The present gate is useful because it is conservative and easy to audit, but it is not the final form of a deployment policy.
+
+\subsection{{Relation to SLAM-Style Mapping}}
+In a SLAM-style setting, a reconstruction method should be stable under repeated observations and resource constraints. The edge loss fails this practical test because it makes the map larger without improving view synthesis. A larger map can also make downstream operations more expensive. The adaptive gate is more compatible with mapping requirements: it tries to avoid unnecessary maintenance while keeping the rendered output close to baseline. This difference is why the report rejects one hypothesis but keeps the other as a partial positive direction.
+
 \section{{Threats to Validity}}
 The study uses two synthetic scenes rather than the full benchmark and no real captured scene. This is sufficient for a course-scale reproduction but not for a general method claim. Runtime is measured on one Windows laptop GPU, so absolute minutes may differ on Linux or a desktop GPU. The seed set is larger than the original submission but still small. Finally, the adaptive score uses a simple median over positions and scales; a visibility-aware or residual-aware score could behave differently.
+
+\subsection{{Measurement Threats}}
+Windows GPU timing has noise. Background display work, driver state, and thermal behavior can shift minute-level training times. The report therefore does not overclaim small runtime changes. Quality metrics are more stable because they are computed from saved renders. LPIPS also depends on the installed model weights and library version, which is why the environment summary is preserved in the package.
+
+\subsection{{Method Threats}}
+The edge-loss implementation uses Sobel gradients from the target image. Other boundary losses could use learned perceptual boundaries, semantic masks, or depth discontinuities. This report does not reject those broader possibilities. It only rejects the tested Sobel-weighted reconstruction term under the stated settings. Similarly, the adaptive gate uses a global median movement score. A local, visibility-aware gate could behave differently on scenes where only a small subset of primitives keeps moving.
 
 \section{{Reproducibility Ledger}}
 The final ZIP contains raw metrics, summary metrics, logs, configs, selected renders, generated figures, source snapshots, exact commands, environment summary, report source, final PDF, and the GitHub link. Each CSV row can be traced to a specific \texttt{{results.json}}, \texttt{{train\_stats.json}}, and \texttt{{test\_render\_stats.json}} under the extended output directory.
 
+\subsection{{Package Contents}}
+The evidence package is intentionally redundant. Metrics are stored as raw CSV/JSON and summary CSV/JSON. Logs are stored by seed, variant, and scene. Config snapshots preserve \texttt{{cfg\_args}}, camera files, and the per-run metric JSON files. Figures are generated from saved renders rather than from external screenshots. The selected render folder contains ground truth and primary-variant predictions for fixed views. The source folder contains the modified training loop, edge-loss utility, experiment runner, aggregator, figure script, report generator, package builder, validator, and environment files.
+
+\subsection{{Audit Path}}
+The intended audit path is simple. A reviewer can start from a row in \texttt{{zhou\_extended\_raw.csv}}, follow the three JSON paths listed in that row, and verify that PSNR, SSIM, LPIPS, training minutes, VRAM, FPS, Gaussian number, filter updates, skip totals, and profile seconds match the source artifacts. The summary tables are then computed by grouping those raw rows by scene and variant. The final report uses the summary CSV as its only numeric table source. This prevents manual table rewriting from changing the evidence.
+
+\subsection{{Exact Commands}}
+The package includes exact commands for the matrix run, aggregation, figure generation, report generation, PDF compilation, packaging, and validation. The commands use generic dataset placeholders where a local path would not be portable. The real execution logs still preserve the local paths used on this workstation, because those are part of the provenance of the submitted results. This combination keeps the public instructions readable while retaining the exact local evidence.
+
 \section{{Conclusion}}
 This v2 submission reproduces Mip-Splatting on \textit{{chair}} and \textit{{drums}} with a stricter three-seed matrix. Edge-weighted supervision is rejected because it does not improve quality reliably and increases the representation size. Adaptive filter maintenance is partially supported because it preserves quality and skips many refreshes, but profile evidence shows that refresh skipping is not enough to guarantee strong end-to-end speedup. The final result is a more rigorous negative-and-mixed study: the improvements are evaluated honestly, and the conclusions are tied to full ablations rather than isolated favorable runs.
+
+The revised package directly addresses the main weaknesses of the first submission. It adds the required AI usage disclosure, uses the required README name, removes hard-coded personal paths from the reproducible command summary, eliminates the unused reference issue, expands the experiment matrix to three seeds, adds edge-weight and adaptive-threshold ablations, records filter-maintenance profile data, and validates the final ZIP structure with a script. The submitted conclusion is therefore stronger even though the proposed edge method fails: the failure is supported by a more complete experiment rather than by an isolated run.
 
 \section*{{AI Usage Statement}}
 AI tools were used to assist with LaTeX organization, script drafting, debugging, and English polishing. All experiment commands, training outputs, metrics, figures, and conclusions in this report are generated from the submitted project artifacts and were not copied from another report.
