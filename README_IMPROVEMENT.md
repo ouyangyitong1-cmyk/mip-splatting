@@ -78,6 +78,12 @@ python scripts\make_slam_final_extended_figures.py --output_dir outputs\slam_fin
 Generate, package, and validate the final submission:
 
 ```powershell
+python scripts\finalize_zhou_v2_submission.py --project_root .
+```
+
+The finalizer runs aggregation, figure generation, report writing, PDF compilation, GitHub link generation, evidence packaging, ZIP creation, and acceptance validation. The equivalent manual commands are:
+
+```powershell
 python scripts\write_zhou_v2_report.py --summary_csv results\zhou_extended\zhou_extended_summary.csv --out report_zhou\main.tex
 python scripts\package_zhou_v2.py --package_dir submission_data_zhou_v2 --report_pdf 2335052729_周成龙_SLAM2026Final.pdf --github_link GitHub_Link_Zhou.txt --zip_path 2335052729_周成龙_SLAM2026Final.zip
 python scripts\validate_zhou_v2_submission.py --project_root . --package_dir submission_data_zhou_v2 --zip_path 2335052729_周成龙_SLAM2026Final.zip --pdf_path 2335052729_周成龙_SLAM2026Final.pdf --github_link GitHub_Link_Zhou.txt

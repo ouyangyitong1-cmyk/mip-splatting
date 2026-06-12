@@ -21,6 +21,7 @@ SOURCE_FILES = [
     "scripts/aggregate_slam_final_extended.py",
     "scripts/make_slam_final_extended_figures.py",
     "scripts/write_zhou_v2_report.py",
+    "scripts/finalize_zhou_v2_submission.py",
     "scripts/package_zhou_v2.py",
     "scripts/validate_zhou_v2_submission.py",
 ]
@@ -132,6 +133,9 @@ python scripts\\package_zhou_v2.py --package_dir submission_data_zhou_v2 --repor
 
 Acceptance check:
 python scripts\\validate_zhou_v2_submission.py --project_root . --package_dir submission_data_zhou_v2 --zip_path 2335052729_周成龙_SLAM2026Final.zip --pdf_path 2335052729_周成龙_SLAM2026Final.pdf --github_link GitHub_Link_Zhou.txt
+
+One-command finalization after the matrix is complete:
+python scripts\\finalize_zhou_v2_submission.py --project_root .
 
 Every train/render/metrics subcommand executed by the matrix runner is also preserved in logs\\slam_final_zhou_extended\\driver.stdout.log and the per-run logs.
 """
