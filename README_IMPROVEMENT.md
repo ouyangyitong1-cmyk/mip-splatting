@@ -22,7 +22,7 @@ This branch reproduces and extends Mip-Splatting on two NeRF Synthetic scenes, `
 
 3. **Reproducibility and profiling**
    - `train.py` records seed, filter refresh calls, refresh/skip counts, refresh time, adaptive-check time, Gaussian count, VRAM, and total training time in `train_stats.json`.
-   - `scripts/run_slam_final_extended.py` writes one auditable command log per seed/variant/scene.
+   - `scripts/run_slam_final_extended.py` writes one auditable command log per seed/variant/scene plus `logs/slam_final_zhou_extended/driver.stdout.log`.
    - `scripts/aggregate_slam_final_extended.py` aggregates raw per-run metrics and mean/std summaries from JSON artifacts.
 
 ## Experiment Matrix
@@ -61,6 +61,12 @@ Run the full v2 matrix:
 ```powershell
 conda activate mip_splatting_win
 python scripts\run_slam_final_extended.py --dataset_dir <converted_multi_scale_root> --output_dir outputs\slam_final_zhou_extended --log_dir logs\slam_final_zhou_extended --scenes chair drums --seeds 0 42 123 --iterations 30000 --retries 1
+```
+
+Write or repair the manifest without launching training:
+
+```powershell
+python scripts\run_slam_final_extended.py --dataset_dir <converted_multi_scale_root> --output_dir outputs\slam_final_zhou_extended --log_dir logs\slam_final_zhou_extended --scenes chair drums --seeds 0 42 123 --iterations 30000 --retries 1 --manifest_only
 ```
 
 Aggregate raw and summary metrics:

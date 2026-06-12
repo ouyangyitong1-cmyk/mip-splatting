@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 
@@ -107,13 +108,21 @@ def metrics_complete(model_dir):
     return (model_dir / "results.json").exists() and (model_dir / "per_view.json").exists()
 
 
-def run_command(cmd, log_path, env):
-    print(command_to_text(cmd), flush=True)
+def driver_log(log_path, message):
+    print(message, flush=True)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
+        handle.write(message + "\n")
+
+
+def run_command(cmd, log_path, env, driver_log_path):
+    driver_log(driver_log_path, command_to_text(cmd))
     log_path.parent.mkdir(parents=True, exist_ok=True)
     with log_path.open("w", encoding="utf-8") as log_file:
         log_file.write(command_to_text(cmd) + "\n\n")
         log_file.flush()
         proc = subprocess.run(cmd, stdout=log_file, stderr=subprocess.STDOUT, env=env)
+    driver_log(driver_log_path, f"exit_code={proc.returncode} log={log_path}")
     return proc.returncode
 
 
@@ -160,12 +169,25 @@ def main():
     parser.add_argument("--retries", type=int, default=1)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry_run", action="store_true")
+    parser.add_argument("--manifest_only", action="store_true")
+    parser.add_argument("--driver_log", default=None)
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir)
     log_dir = Path(args.log_dir)
     dataset_dir = Path(args.dataset_dir)
-    write_manifest(output_dir, args)
+    driver_log_path = Path(args.driver_log) if args.driver_log else log_dir / "driver.stdout.log"
+    if not args.dry_run:
+        write_manifest(output_dir, args)
+    driver_log(driver_log_path, f"=== Zhou v2 runner start {datetime.now().isoformat(timespec='seconds')} ===")
+    driver_log(driver_log_path, command_to_text([sys.executable, *sys.argv]))
+    if args.manifest_only:
+        if args.dry_run:
+            driver_log(driver_log_path, "Manifest-only dry run: no files were changed.")
+        else:
+            driver_log(driver_log_path, f"Wrote manifest only: {output_dir / 'run_manifest.json'}")
+        driver_log(driver_log_path, f"=== Zhou v2 runner finished {datetime.now().isoformat(timespec='seconds')} ===")
+        return
 
     env = os.environ.copy()
     env.setdefault("OMP_NUM_THREADS", "4")
@@ -182,7 +204,7 @@ def main():
                 if not scene_source.exists():
                     raise FileNotFoundError(f"Missing scene source: {scene_source}")
                 if not args.force and is_complete(scene_output, args.iterations):
-                    print(f"Skipping complete run: seed={seed} variant={variant} scene={scene}")
+                    driver_log(driver_log_path, f"Skipping complete run: seed={seed} variant={variant} scene={scene}")
                     continue
 
                 common = [
@@ -218,9 +240,9 @@ def main():
                 metrics_cmd = [sys.executable, "metrics.py", "-m", str(scene_output)]
 
                 if args.dry_run:
-                    print(command_to_text(train_cmd))
-                    print(command_to_text(render_cmd))
-                    print(command_to_text(metrics_cmd))
+                    driver_log(driver_log_path, command_to_text(train_cmd))
+                    driver_log(driver_log_path, command_to_text(render_cmd))
+                    driver_log(driver_log_path, command_to_text(metrics_cmd))
                     continue
 
                 if args.force or not train_complete(scene_output):
@@ -229,9 +251,9 @@ def main():
                     run_ok = False
                     for attempt in range(args.retries + 1):
                         if attempt > 0:
-                            print(f"Retrying train run after failure: seed={seed} variant={variant} scene={scene}")
+                            driver_log(driver_log_path, f"Retrying train run after failure: seed={seed} variant={variant} scene={scene}")
                             safe_rmtree(scene_output, output_dir)
-                        train_code = run_command(train_cmd, scene_log_dir / f"{scene}_train.log", env)
+                        train_code = run_command(train_cmd, scene_log_dir / f"{scene}_train.log", env, driver_log_path)
                         if train_code == 0:
                             run_ok = True
                             break
@@ -239,26 +261,27 @@ def main():
                         failures.append({"seed": seed, "variant": variant, "scene": scene, "stage": "train"})
                         continue
                 else:
-                    print(f"Skipping completed train stage: seed={seed} variant={variant} scene={scene}")
+                    driver_log(driver_log_path, f"Skipping completed train stage: seed={seed} variant={variant} scene={scene}")
 
                 if args.force or not render_complete(scene_output, args.iterations):
-                    if run_command(render_cmd, scene_log_dir / f"{scene}_render.log", env) != 0:
+                    if run_command(render_cmd, scene_log_dir / f"{scene}_render.log", env, driver_log_path) != 0:
                         failures.append({"seed": seed, "variant": variant, "scene": scene, "stage": "render"})
                         continue
                 else:
-                    print(f"Skipping completed render stage: seed={seed} variant={variant} scene={scene}")
+                    driver_log(driver_log_path, f"Skipping completed render stage: seed={seed} variant={variant} scene={scene}")
 
                 if args.force or not metrics_complete(scene_output):
-                    if run_command(metrics_cmd, scene_log_dir / f"{scene}_metrics.log", env) != 0:
+                    if run_command(metrics_cmd, scene_log_dir / f"{scene}_metrics.log", env, driver_log_path) != 0:
                         failures.append({"seed": seed, "variant": variant, "scene": scene, "stage": "metrics"})
                 else:
-                    print(f"Skipping completed metrics stage: seed={seed} variant={variant} scene={scene}")
+                    driver_log(driver_log_path, f"Skipping completed metrics stage: seed={seed} variant={variant} scene={scene}")
 
     if failures:
         failure_path = output_dir / "run_failures.json"
         with failure_path.open("w", encoding="utf-8") as handle:
             json.dump(failures, handle, indent=2)
         raise SystemExit(f"Completed with {len(failures)} failed runs; see {failure_path}")
+    driver_log(driver_log_path, f"=== Zhou v2 runner finished {datetime.now().isoformat(timespec='seconds')} ===")
 
 
 if __name__ == "__main__":

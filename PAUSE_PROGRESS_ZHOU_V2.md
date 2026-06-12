@@ -25,6 +25,7 @@ The runner has been updated to resume by stage:
 - If `train_stats.json` and `cfg_args` exist, training is skipped.
 - If `test_render_stats.json` and rendered test folders exist, rendering is skipped.
 - If `results.json` and `per_view.json` exist, metrics are skipped.
+- The runner writes a resumable driver log at `logs/slam_final_zhou_extended/driver.stdout.log`.
 
 After the matrix reaches 48 / 48 results, continue with aggregation, figures, report generation, PDF compilation, package build, GitHub push, and acceptance checks.
 
@@ -39,5 +40,7 @@ Offline work completed after pausing:
 - Added strict ZIP creation to `scripts/package_zhou_v2.py`.
 - Added `scripts/validate_zhou_v2_submission.py` for PASS/FAIL acceptance checks.
 - Added `scripts/finalize_zhou_v2_submission.py` to run aggregation, figures, report, PDF, package, and validation after training finishes.
+- Added internal driver stdout logging to `scripts/run_slam_final_extended.py`.
+- Added `--manifest_only` so the full run manifest can be repaired without launching training.
 - Updated `scripts/write_zhou_v2_report.py` so the generated report also replaces `report/main.tex`.
 - Updated `README_IMPROVEMENT.md` with final packaging and validation commands.

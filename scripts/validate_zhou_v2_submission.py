@@ -96,6 +96,11 @@ def pdf_page_count(path):
 def check_output_matrix(checker, project_root, output_dir, log_dir, iteration):
     output_dir = resolve(project_root, output_dir)
     log_dir = resolve(project_root, log_dir)
+    driver_log = log_dir / "driver.stdout.log"
+    checker.check("driver stdout log exists", driver_log.exists(), str(driver_log))
+    if driver_log.exists():
+        driver_text = driver_log.read_text(encoding="utf-8", errors="replace")
+        checker.check("driver stdout log records the extended runner", "run_slam_final_extended.py" in driver_text)
     manifest_path = output_dir / "run_manifest.json"
     checker.check("run manifest exists", manifest_path.exists(), str(manifest_path))
     if manifest_path.exists():
