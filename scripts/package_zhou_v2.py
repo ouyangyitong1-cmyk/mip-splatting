@@ -4,6 +4,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 
@@ -21,6 +22,7 @@ SOURCE_FILES = [
     "scripts/make_slam_final_extended_figures.py",
     "scripts/write_zhou_v2_report.py",
     "scripts/package_zhou_v2.py",
+    "scripts/validate_zhou_v2_submission.py",
 ]
 
 
@@ -49,6 +51,22 @@ def load_manifest(output_dir):
 def write_text(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def resolve_from_project(project_root, path_text):
+    path = Path(path_text)
+    return path if path.is_absolute() else project_root / path
+
+
+def write_zip(package_dir, zip_path):
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    if zip_path.exists():
+        zip_path.unlink()
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(package_dir.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(package_dir))
+    print(f"Wrote zip archive: {zip_path}")
 
 
 def environment_summary(project_root, output_dir, log_dir, result_dir, figure_dir):
@@ -103,8 +121,17 @@ Report generation:
 python scripts\\write_zhou_v2_report.py --summary_csv results\\zhou_extended\\zhou_extended_summary.csv --out report_zhou\\main.tex
 
 Report compile:
-pdflatex -interaction=nonstopmode -halt-on-error report_zhou\\main.tex
-pdflatex -interaction=nonstopmode -halt-on-error report_zhou\\main.tex
+pushd report_zhou
+pdflatex -interaction=nonstopmode -halt-on-error main.tex
+pdflatex -interaction=nonstopmode -halt-on-error main.tex
+popd
+copy report_zhou\\main.pdf 2335052729_周成龙_SLAM2026Final.pdf
+
+Package:
+python scripts\\package_zhou_v2.py --package_dir submission_data_zhou_v2 --report_pdf 2335052729_周成龙_SLAM2026Final.pdf --github_link GitHub_Link_Zhou.txt --zip_path 2335052729_周成龙_SLAM2026Final.zip
+
+Acceptance check:
+python scripts\\validate_zhou_v2_submission.py --project_root . --package_dir submission_data_zhou_v2 --zip_path 2335052729_周成龙_SLAM2026Final.zip --pdf_path 2335052729_周成龙_SLAM2026Final.pdf --github_link GitHub_Link_Zhou.txt
 
 Every train/render/metrics subcommand executed by the matrix runner is also preserved in logs\\slam_final_zhou_extended\\driver.stdout.log and the per-run logs.
 """
@@ -158,6 +185,7 @@ def main():
     parser.add_argument("--report_tex", default="report_zhou/main.tex")
     parser.add_argument("--report_pdf", required=True)
     parser.add_argument("--github_link", required=True)
+    parser.add_argument("--zip_path", default="2335052729_周成龙_SLAM2026Final.zip")
     parser.add_argument("--iteration", type=int, default=30000)
     parser.add_argument("--render_seed", type=int, default=0)
     parser.add_argument("--view_specs", nargs="+", default=["chair:50", "chair:150", "drums:50", "drums:150"])
@@ -169,6 +197,9 @@ def main():
     log_dir = (project_root / args.log_dir).resolve()
     result_dir = (project_root / args.result_dir).resolve()
     figure_dir = (project_root / args.figure_dir).resolve()
+    report_pdf = resolve_from_project(project_root, args.report_pdf)
+    github_link = resolve_from_project(project_root, args.github_link)
+    zip_path = resolve_from_project(project_root, args.zip_path)
     ensure_clean_dir(package_dir)
     manifest = load_manifest(output_dir)
 
@@ -185,9 +216,11 @@ def main():
     copy_selected_renders(package_dir, output_dir, args.render_seed, args.view_specs, args.iteration)
     copy_sources(project_root, package_dir)
     copy_file(project_root / args.report_tex, package_dir / "report" / "main.tex")
-    copy_file(args.report_pdf, package_dir / "report" / Path(args.report_pdf).name)
+    copy_file(report_pdf, package_dir / "report" / report_pdf.name)
+    copy_file(report_pdf, package_dir / report_pdf.name)
     copy_file(project_root / "README_IMPROVEMENT.md", package_dir / "README_IMPROVEMENT.md")
-    copy_file(args.github_link, package_dir / "GitHub_Link_Zhou.txt")
+    copy_file(github_link, package_dir / "GitHub_Link_Zhou.txt")
+    write_zip(package_dir, zip_path)
     print(f"Wrote package directory: {package_dir}")
 
 

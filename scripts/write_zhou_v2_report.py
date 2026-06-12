@@ -1,5 +1,6 @@
 import argparse
 import csv
+import shutil
 from pathlib import Path
 
 
@@ -310,6 +311,7 @@ def main():
     parser = argparse.ArgumentParser(description="Write Zhou v2 report LaTeX from summary metrics.")
     parser.add_argument("--summary_csv", default="results/zhou_extended/zhou_extended_summary.csv")
     parser.add_argument("--out", default="report_zhou/main.tex")
+    parser.add_argument("--mirror_out", default="report/main.tex")
     args = parser.parse_args()
     rows = read_rows(args.summary_csv)
     text = build_report(rows)
@@ -317,6 +319,11 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
     print(f"Wrote {out}")
+    if args.mirror_out:
+        mirror_out = Path(args.mirror_out)
+        mirror_out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out, mirror_out)
+        print(f"Wrote {mirror_out}")
 
 
 if __name__ == "__main__":

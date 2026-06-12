@@ -27,3 +27,10 @@ The runner has been updated to resume by stage:
 - If `results.json` and `per_view.json` exist, metrics are skipped.
 
 After the matrix reaches 48 / 48 results, continue with aggregation, figures, report generation, PDF compilation, package build, GitHub push, and acceptance checks.
+
+Offline work completed after pausing:
+
+- Added strict ZIP creation to `scripts/package_zhou_v2.py`.
+- Added `scripts/validate_zhou_v2_submission.py` for PASS/FAIL acceptance checks.
+- Updated `scripts/write_zhou_v2_report.py` so the generated report also replaces `report/main.tex`.
+- Updated `README_IMPROVEMENT.md` with final packaging and validation commands.

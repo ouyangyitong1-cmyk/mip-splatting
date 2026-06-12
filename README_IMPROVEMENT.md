@@ -75,6 +75,16 @@ Generate report figures:
 python scripts\make_slam_final_extended_figures.py --output_dir outputs\slam_final_zhou_extended --summary_csv results\zhou_extended\zhou_extended_summary.csv --figure_dir results\figures_zhou_v2 --seed 0 --iteration 30000 --size 320 --view_specs chair:50 chair:150 drums:50 drums:150
 ```
 
+Generate, package, and validate the final submission:
+
+```powershell
+python scripts\write_zhou_v2_report.py --summary_csv results\zhou_extended\zhou_extended_summary.csv --out report_zhou\main.tex
+python scripts\package_zhou_v2.py --package_dir submission_data_zhou_v2 --report_pdf 2335052729_周成龙_SLAM2026Final.pdf --github_link GitHub_Link_Zhou.txt --zip_path 2335052729_周成龙_SLAM2026Final.zip
+python scripts\validate_zhou_v2_submission.py --project_root . --package_dir submission_data_zhou_v2 --zip_path 2335052729_周成龙_SLAM2026Final.zip --pdf_path 2335052729_周成龙_SLAM2026Final.pdf --github_link GitHub_Link_Zhou.txt
+```
+
+The validator checks matrix completeness, raw CSV traceability, report page count, AI usage disclosure, old-scene leakage, package contents, and the strict final ZIP filename.
+
 ## Environment
 
 The submitted experiments are run on Windows with:
@@ -98,5 +108,7 @@ Use `PYTHONNOUSERSITE=1` when running the scripts so user-site packages do not o
 - Edge-weight ablation: `results/zhou_extended/zhou_edge_weight_ablation.csv`
 - Adaptive-threshold ablation: `results/zhou_extended/zhou_adaptive_threshold_ablation.csv`
 - Figures: `results/figures_zhou_v2/`
+- Evidence package: `submission_data_zhou_v2/`
+- Final ZIP: `2335052729_周成龙_SLAM2026Final.zip`
 
 The final report keeps negative and mixed results visible. Metrics are generated from per-run JSON files rather than copied from another report or manually invented.
