@@ -1,90 +1,102 @@
-# SLAM 2026 Final: Mip-Splatting Reproduction and Improvements
+# SLAM 2026 Final Improvement: Chenglong Zhou
 
-This branch reproduces and modifies the official Mip-Splatting codebase for the SLAM final project. All reported numbers were run on an NVIDIA GeForce RTX 4070 Laptop GPU with CUDA 12.4 on Windows.
+Student: Chenglong Zhou  
+Student ID: 2335052729  
+Branch: `zhou-chenglong-final-v2`
 
-GitHub branch: https://github.com/ouyangyitong1-cmyk/mip-splatting/tree/improvement
+This branch reproduces and extends Mip-Splatting on two NeRF Synthetic scenes, `chair` and `drums`. The project keeps the original Mip-Splatting baseline as a control and evaluates two method-level changes: Sobel-weighted edge supervision and convergence-aware 3D filter maintenance. The v2 revision adds three random seeds, edge-weight sensitivity, adaptive-threshold sensitivity, and profile counters for filter maintenance.
 
-## Improvements
+## Method Changes
 
-1. **Edge-aware reconstruction loss** (`utils/edge_loss.py`, `train.py`)
-   - Adds a Sobel-gradient weighted L1 term after a warmup period.
-   - Flags: `--edge_loss_weight`, `--edge_loss_warmup`, `--edge_loss_percentile`.
-   - Hypothesis: emphasizing high-gradient pixels should improve thin structures and texture boundaries.
+1. **Sobel-weighted edge reconstruction loss**
+   - Implemented in `utils/edge_loss.py` and integrated in `train.py`.
+   - Enabled by `--edge_loss_weight`, `--edge_loss_warmup`, and `--edge_loss_percentile`.
+   - Tested weights: `0.1`, `0.25`, and `0.5`.
+   - Hypothesis: stronger supervision on high-gradient pixels should reduce boundary residuals.
 
-2. **Adaptive 3D filter recomputation** (`train.py`)
-   - Replaces the fixed post-densification 100-iteration recomputation with a convergence-aware gate.
-   - Flags: `--adaptive_filter_update`, `--filter_delta_threshold`, `--filter_max_skip`.
-   - Densification/pruning still forces a filter refresh; only late-stage periodic refreshes may be skipped.
+2. **Adaptive 3D filter maintenance**
+   - Implemented in `train.py`.
+   - Enabled by `--adaptive_filter_update`, `--filter_delta_threshold`, and `--filter_max_skip`.
+   - Tested thresholds: `0.005`, `0.01`, and `0.02`.
+   - Hypothesis: late-stage 3D filter refreshes can be skipped when Gaussian position/scale changes are small.
 
-Default values preserve baseline behavior unless the new flags are explicitly enabled.
+3. **Reproducibility and profiling**
+   - `train.py` records seed, filter refresh calls, refresh/skip counts, refresh time, adaptive-check time, Gaussian count, VRAM, and total training time in `train_stats.json`.
+   - `scripts/run_slam_final_extended.py` writes one auditable command log per seed/variant/scene.
+   - `scripts/aggregate_slam_final_extended.py` aggregates raw per-run metrics and mean/std summaries from JSON artifacts.
+
+## Experiment Matrix
+
+Scenes:
+
+```text
+chair drums
+```
+
+Seeds:
+
+```text
+0 42 123
+```
+
+Primary variants:
+
+```text
+baseline edge_w0p5 adaptive_t0p01 combined_w0p5_t0p01
+```
+
+Sensitivity variants:
+
+```text
+edge_w0p1 edge_w0p25 edge_w0p5
+adaptive_t0p005 adaptive_t0p01 adaptive_t0p02
+```
+
+All runs use 30000 iterations, white background, kernel size 0.1, and the same converted multi-scale NeRF Synthetic data.
+
+## One-Line Commands
+
+Run the full v2 matrix:
+
+```powershell
+conda activate mip_splatting_win
+python scripts\run_slam_final_extended.py --dataset_dir <converted_multi_scale_root> --output_dir outputs\slam_final_zhou_extended --log_dir logs\slam_final_zhou_extended --scenes chair drums --seeds 0 42 123 --iterations 30000 --retries 1
+```
+
+Aggregate raw and summary metrics:
+
+```powershell
+python scripts\aggregate_slam_final_extended.py --output_dir outputs\slam_final_zhou_extended --result_dir results\zhou_extended --scenes chair drums --seeds 0 42 123
+```
+
+Generate report figures:
+
+```powershell
+python scripts\make_slam_final_extended_figures.py --output_dir outputs\slam_final_zhou_extended --summary_csv results\zhou_extended\zhou_extended_summary.csv --figure_dir results\figures_zhou_v2 --seed 0 --iteration 30000 --size 320 --view_specs chair:50 chair:150 drums:50 drums:150
+```
 
 ## Environment
 
-Official PyTorch 1.12/CUDA 11.x setup failed on this RTX 4070 Laptop/Windows environment because the conda environment pulled incompatible recent runtime DLLs. The submitted experiments therefore use a documented Windows-compatible CUDA 12.4 environment:
+The submitted experiments are run on Windows with:
 
-```powershell
-conda env create -f environment_windows.yml
-conda activate mip_splatting_win
+```text
+Python 3.10
+PyTorch 2.6.0+cu124
+CUDA Toolkit 12.4
+NVIDIA GeForce RTX 4070 Laptop GPU
 ```
 
-Build the CUDA extensions from a VS 2022 Build Tools shell:
+Use `PYTHONNOUSERSITE=1` when running the scripts so user-site packages do not override the conda environment.
 
-```cmd
-call C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat
-set "PYTHONNOUSERSITE=1"
-set "DISTUTILS_USE_SDK=1"
-set "MSSdk=1"
-set "CUDA_HOME=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4"
-set "CUDA_PATH=C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.4"
-set "TORCH_CUDA_ARCH_LIST=8.9"
-python -m pip install --no-build-isolation submodules\diff-gaussian-rasterization submodules\simple-knn
-```
+## Artifact Locations
 
-On Windows, the two submodule `setup.py` files disable the ninja backend to avoid a path-resolution failure in this local MSVC/CUDA setup.
+- Extended models: `outputs/slam_final_zhou_extended/seed_<seed>/<variant>/<scene>/`
+- Logs: `logs/slam_final_zhou_extended/seed_<seed>/<variant>/`
+- Raw metrics: `results/zhou_extended/zhou_extended_raw.csv`
+- Mean/std summary: `results/zhou_extended/zhou_extended_summary.csv`
+- Primary report table: `results/zhou_extended/zhou_primary_summary.csv`
+- Edge-weight ablation: `results/zhou_extended/zhou_edge_weight_ablation.csv`
+- Adaptive-threshold ablation: `results/zhou_extended/zhou_adaptive_threshold_ablation.csv`
+- Figures: `results/figures_zhou_v2/`
 
-## Data
-
-The two final scenes are `lego` and `ficus` from NeRF Synthetic. The data were downloaded from the Hugging Face mirror `pablovela5620/nerf-synthetic-mirror` and converted with:
-
-```powershell
-python convert_blender_data.py --blender_dir C:\Users\13840\Documents\Codex\SLAM2026Final\data\nerf_synthetic_raw --object_name lego --out_dir multi-scale
-python convert_blender_data.py --blender_dir C:\Users\13840\Documents\Codex\SLAM2026Final\data\nerf_synthetic_raw --object_name ficus --out_dir multi-scale
-```
-
-## Commands
-
-Run one baseline scene:
-
-```powershell
-python scripts\run_slam_final_experiments.py --dataset_dir multi-scale --output_dir outputs/slam_final --log_dir logs/slam_final --scenes lego --variants baseline --iterations 30000
-```
-
-Run the full matrix:
-
-```powershell
-python scripts\run_slam_final_experiments.py --dataset_dir multi-scale --output_dir outputs/slam_final --log_dir logs/slam_final --scenes lego ficus --variants baseline edge adaptive_filter combined --iterations 30000
-```
-
-Variant flags:
-
-- `baseline`: no new flags.
-- `edge`: `--edge_loss_weight 0.5 --edge_loss_warmup 500 --edge_loss_percentile 0.9`.
-- `adaptive_filter`: `--adaptive_filter_update --filter_delta_threshold 0.01 --filter_max_skip 500`.
-- `combined`: edge + adaptive filter flags.
-
-Aggregate metrics and make figures:
-
-```powershell
-python scripts\aggregate_slam_final_metrics.py --output_dir outputs/slam_final --scenes lego ficus --variants baseline edge adaptive_filter combined --csv_path results/slam_final_metrics.csv --json_path results/slam_final_metrics.json
-python scripts\make_slam_final_figures.py --output_dir outputs/slam_final --figure_dir results/figures
-```
-
-## Logs and Results
-
-- Training/render/metric logs: `logs/slam_final/`
-- Raw metrics: `results/slam_final_metrics.csv`, `results/slam_final_metrics.json`
-- Per-scene raw metrics: `outputs/slam_final/*/*/results.json`
-- Runtime statistics: `outputs/slam_final/*/*/train_stats.json` and `test_render_stats.json`
-- Visual comparisons: `results/figures/`
-
-The edge-aware loss did not improve final metrics on the selected scenes. The adaptive filter preserved quality and reduced recomputations on `ficus`, but gave little speedup on `lego`. These negative and mixed results are reported honestly in the final PDF.
+The final report keeps negative and mixed results visible. Metrics are generated from per-run JSON files rather than copied from another report or manually invented.

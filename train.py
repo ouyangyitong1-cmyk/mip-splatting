@@ -51,24 +51,51 @@ def create_offset_gt(image, offset):
     return image
 
 @torch.no_grad()
-def snapshot_filter_state(gaussians, iteration):
+def snapshot_filter_state(gaussians, iteration, stats=None):
+    stats = stats or {}
     return {
         "iteration": iteration,
         "xyz": gaussians.get_xyz.detach().clone(),
         "scaling": gaussians.get_scaling.detach().clone(),
-        "updates": 0,
-        "skips": 0,
-        "last_delta": 0.0,
+        "updates": stats.get("updates", 0),
+        "skips": stats.get("skips", 0),
+        "last_delta": stats.get("last_delta", 0.0),
+        "filter_refresh_seconds": stats.get("filter_refresh_seconds", 0.0),
+        "filter_refresh_calls": stats.get("filter_refresh_calls", 0),
+        "adaptive_check_seconds": stats.get("adaptive_check_seconds", 0.0),
+        "adaptive_checks": stats.get("adaptive_checks", 0),
+        "refresh_reasons": dict(stats.get("refresh_reasons", {})),
     }
 
 @torch.no_grad()
 def refresh_3D_filter(gaussians, cameras, filter_state, iteration, reason):
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    refresh_start = time.time()
     gaussians.compute_3D_filter(cameras=cameras)
-    new_state = snapshot_filter_state(gaussians, iteration)
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+    refresh_seconds = time.time() - refresh_start
+    stats = filter_state or {}
+    refresh_reasons = dict(stats.get("refresh_reasons", {}))
+    refresh_reasons[reason] = refresh_reasons.get(reason, 0) + 1
+    new_state = snapshot_filter_state(
+        gaussians,
+        iteration,
+        {
+            "updates": stats.get("updates", 0),
+            "skips": stats.get("skips", 0),
+            "last_delta": stats.get("last_delta", 0.0),
+            "filter_refresh_seconds": stats.get("filter_refresh_seconds", 0.0) + refresh_seconds,
+            "filter_refresh_calls": stats.get("filter_refresh_calls", 0) + 1,
+            "adaptive_check_seconds": stats.get("adaptive_check_seconds", 0.0),
+            "adaptive_checks": stats.get("adaptive_checks", 0),
+            "refresh_reasons": refresh_reasons,
+        },
+    )
     if filter_state is not None:
         new_state["updates"] = filter_state.get("updates", 0) + 1
-        new_state["skips"] = filter_state.get("skips", 0)
-    print("[ITER {}] 3D filter refreshed ({})".format(iteration, reason))
+    print("[ITER {}] 3D filter refreshed ({}, {:.4f}s)".format(iteration, reason, refresh_seconds))
     return new_state
 
 @torch.no_grad()
@@ -93,7 +120,7 @@ def should_refresh_3D_filter(gaussians, filter_state, iteration, scene_extent, o
         return True, "delta_{:.5f}".format(delta), delta
     return False, "delta_{:.5f}".format(delta), delta
 
-def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from):
+def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from, seed):
     wall_start_time = time.time()
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
@@ -222,7 +249,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 if iteration < opt.iterations - 100:
                     # don't update in the end of training
                     if opt.adaptive_filter_update:
+                        if torch.cuda.is_available():
+                            torch.cuda.synchronize()
+                        check_start = time.time()
                         update_filter, reason, delta = should_refresh_3D_filter(gaussians, filter_state, iteration, scene.cameras_extent, opt)
+                        if torch.cuda.is_available():
+                            torch.cuda.synchronize()
+                        filter_state["adaptive_check_seconds"] = filter_state.get("adaptive_check_seconds", 0.0) + (time.time() - check_start)
+                        filter_state["adaptive_checks"] = filter_state.get("adaptive_checks", 0) + 1
                         filter_state["last_delta"] = delta
                         if update_filter:
                             filter_state = refresh_3D_filter(gaussians, trainCameras, filter_state, iteration, reason)
@@ -254,6 +288,12 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         "filter_max_skip": opt.filter_max_skip,
         "filter_updates": filter_state.get("updates", 0) if filter_state else 0,
         "filter_skips": filter_state.get("skips", 0) if filter_state else 0,
+        "filter_refresh_calls": filter_state.get("filter_refresh_calls", 0) if filter_state else 0,
+        "filter_refresh_seconds": filter_state.get("filter_refresh_seconds", 0.0) if filter_state else 0.0,
+        "adaptive_checks": filter_state.get("adaptive_checks", 0) if filter_state else 0,
+        "adaptive_check_seconds": filter_state.get("adaptive_check_seconds", 0.0) if filter_state else 0.0,
+        "refresh_reasons": filter_state.get("refresh_reasons", {}) if filter_state else {},
+        "seed": seed,
     }
     with open(os.path.join(scene.model_path, "train_stats.json"), "w") as stats_file:
         json.dump(train_stats, stats_file, indent=2)
@@ -332,6 +372,7 @@ if __name__ == "__main__":
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--start_checkpoint", type=str, default = None)
+    parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(sys.argv[1:])
     args.save_iterations.append(args.iterations)
     
@@ -339,11 +380,14 @@ if __name__ == "__main__":
 
     # Initialize system state (RNG)
     safe_state(args.quiet)
+    random.seed(args.seed)
+    np.random.seed(args.seed)
+    torch.manual_seed(args.seed)
 
     # Start GUI server, configure and run training
     network_gui.init(args.ip, args.port)
     torch.autograd.set_detect_anomaly(args.detect_anomaly)
-    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations, args.checkpoint_iterations, args.start_checkpoint, args.debug_from)
+    training(lp.extract(args), op.extract(args), pp.extract(args), args.test_iterations, args.save_iterations, args.checkpoint_iterations, args.start_checkpoint, args.debug_from, args.seed)
 
     # All done
     print("\nTraining complete.")
